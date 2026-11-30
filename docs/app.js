@@ -7,7 +7,6 @@ import { projectLoginAccounts, sharedAccountKey, healthCredentialKey, mergeShare
 import { validationFailureHint, validationFailureFields, validationFailureLabel } from './validation-failure.js';
 import { describeCurlFailure } from './curl-failure.js';
 import { configuredExpiry, prepareSub2apiPushAccount, historyExpired } from './account-lifetime.js';
-import { savedWorkspaces, storeSavedReauth } from './saved-reauth.js';
 import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent } from './operation-contract.js';
 
 (async () => {
@@ -92,12 +91,12 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
   });
   const state = createWorkspaceState();
   let pushBusy = false;
-  let savedReauthController;
   let pushToastTimer;
   let monitorTimer;
   let monitorController;
   let monitorNextAt = Date.now() + 60_000;
   let monitorBusy = false;
+  let savedReloginTask = null;
   let monitorPaused = false;
   let monitorLastSummary = '';
   let selfLeaveBusy = false;
@@ -2146,7 +2145,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
   }
 
   function savedAccountTaskActive() {
-    return monitorBusy || pushBusy || savedReauthController || selfLeaveBusy || protocolLogoutBusy || evaluationLogoutBusy || state.logoutInProgress
+    return savedReloginTask || monitorBusy || pushBusy || selfLeaveBusy || protocolLogoutBusy || evaluationLogoutBusy || state.logoutInProgress
       || elements.startProtocolLogin.disabled || elements.resetLoginTotp.disabled || modelEvaluation.isRunning?.();
   }
 
@@ -2242,14 +2241,14 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
       const stopped = state.monitorStopped[id];
       const retry = state.monitorRetries[id];
       const loginStatus = savedAccountLoginStatus(account);
-      const healthText = stopped ? (monitorStopLabels[stopped] || '已暂停') : retry ? `待重试 ${Math.max(1, Math.ceil((Number(retry.after || 0) - Date.now()) / 60000))} 分钟` : health === 'alive' ? '正常' : health === 'session_invalid' ? 'Session 失效' : health === 'probe_failed' ? '网络/验证异常' : '未测活';
+      const healthText = stopped ? (monitorStopLabels[stopped] || '已暂停') : retry ? `待重试 ${Math.max(1, Math.ceil((Number(retry.after || 0) - Date.now()) / 60000))} 分钟` : health === 'alive' ? '正常' : health === 'alive_refreshed' ? '重登后待复测' : health === 'session_invalid' ? 'Session 失效' : health === 'probe_failed' ? '网络/验证异常' : '未测活';
       const healthTone = stopped || health === 'session_invalid' ? 'error' : retry || health === 'probe_failed' ? 'warn' : health === 'alive' ? 'ok' : '';
       const businessText = businessCount ? `${businessCount} 个 RT` : String(account.business_join_status || '').toLowerCase() === 'failed' ? '失败' : '无';
       const businessTone = String(account.business_join_status || '').toLowerCase() === 'failed' ? 'error' : businessCount ? 'ok' : '';
       const push = savedAccountPush(account);
       const revivals = savedAccountRevivals(account);
       const detailAttrs = kind => `data-detail-key="${escapeHtml(`${id}:${kind}`)}"${openDetails.has(`${id}:${kind}`) ? ' open' : ''}`;
-      const revivalCell = revivals.length ? `<details class="saved-account-revivals" ${detailAttrs('revivals')}><summary>复活 ${revivals.length} 次</summary><ul>${revivals.slice().reverse().map(entry => `<li>${escapeHtml(formatLoginTime(entry.at))}${entry.push === 'success' ? ' · Sub2API 已推送' : entry.push === 'failed' ? ' · 推送失败' : entry.push === 'skipped' ? ' · 未推送' : ''}</li>`).join('')}</ul></details>` : '<span class="saved-account-secondary">无复活记录</span>';
+      const revivalCell = revivals.length ? `<details class="saved-account-revivals" ${detailAttrs('revivals')}><summary>复活 ${revivals.length} 次</summary><ul>${revivals.slice().reverse().map(entry => `<li>${escapeHtml(formatLoginTime(entry.at))}${entry.source === 'manual' ? ' · 手动重登' : ''}${entry.push === 'success' ? ` · ${entry.target === 'cpa' ? 'CPA' : 'Sub2API'} 已推送` : entry.push === 'failed' ? ' · 推送未完成' : entry.push === 'skipped' ? ' · 未推送' : ' · 等待推送'}</li>`).join('')}</ul></details>` : '<span class="saved-account-secondary">无复活记录</span>';
       const email = String(account.email || '').trim();
       const accountInput = [account.email, account.openai_password || account.password, account.two_factor_secret || account.twoFactorSecret]
         .map(value => String(value || '').trim());
@@ -2260,17 +2259,18 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
       const businessCopy = businessCount ? `<button type="button" class="saved-account-copy" data-saved-copy-kind="business-rt" data-saved-account-id="${escapeHtml(id)}" title="复制 Business RT">复制 Business${businessCount > 1 ? ` ×${businessCount}` : ''}</button>` : savedAccountBadge(`Business：${businessText}`, businessTone);
       const expiry = !Object.hasOwn(account, 'historyExpiresAt') ? '未记录' : account.historyExpiresAt === null ? '长效' : formatLoginTime(account.historyExpiresAt * 1000);
       const canPush = hasSavedRefreshToken(account) && !historyExpired(account);
-      const reauthHint = historyExpired(account) ? '账号已过期' : savedAccountPushTarget() !== 'sub2api' ? 'CPA 不支持仅更新已有账号的重登' : !savedWorkspaces(account).size ? '缺少已有工作区 ID，无法核对原账号' : '';
+      const busy = Boolean(savedAccountTaskActive());
+      const reloginIssue = savedAccountReloginIssue(account);
       return `<tr>
         <td class="saved-account-owner"><button type="button" class="saved-account-copy saved-account-email-copy" data-saved-copy-kind="email" data-saved-account-id="${escapeHtml(id)}" title="点击复制邮箱">${escapeHtml(email || '未知邮箱')}</button>${accountCopy}</td>
         <td data-label="登录 / 测活"><div class="saved-account-stack">${savedAccountBadge(loginStatus.text, loginStatus.tone || (attention ? 'warn' : ''))}${savedAccountBadge(`测活：${healthText}`, healthTone)}</div></td>
         <td data-label="RT 凭据"><div class="saved-account-stack">${personalCopy}${businessCopy}</div></td>
         <td data-label="推送 / 复活"><div class="saved-account-stack">${savedAccountBadge(push.text, push.tone)}${revivalCell}</div></td>
         <td data-label="过期时间"><div class="saved-account-stack">${escapeHtml(expiry)}<details ${detailAttrs('times')}><summary>时间记录</summary><dl class="saved-account-dates"><dt>创建时间</dt><dd>${escapeHtml(formatLoginTime(account.createdAt || account.created_at))}</dd><dt>最近更新</dt><dd>${escapeHtml(formatLoginTime(account.updatedAt || account.createdAt))}</dd></dl></details></div></td>
-        <td class="saved-account-operations"><div class="saved-account-actions"><button type="button" class="saved-account-copy" data-saved-push-account="${escapeHtml(id)}" ${canPush ? '' : 'disabled'} title="${canPush ? `推送到 ${savedAccountPushTarget() === 'cpa' ? 'CPA' : 'Sub2API'}` : '需要未过期的账号和可用 RT'}">推送</button><button type="button" class="saved-account-copy" data-saved-reauth="${escapeHtml(id)}" ${reauthHint ? 'disabled' : ''} title="${reauthHint || '重新登录并更新原账号'}">重登</button><button type="button" class="saved-account-delete" data-saved-delete-account="${escapeHtml(id)}">删除</button></div></td>
+        <td class="saved-account-operations"><div class="saved-account-actions"><button type="button" class="saved-account-copy" data-saved-push-account="${escapeHtml(id)}" ${canPush && !busy ? '' : 'disabled'} title="${canPush ? `推送到 ${savedAccountPushTarget() === 'cpa' ? 'CPA' : 'Sub2API'}` : '需要未过期的账号和可用 RT'}">推送</button><button type="button" class="saved-account-copy" data-saved-relogin-account="${escapeHtml(id)}" ${!reloginIssue && !busy ? '' : 'disabled'} title="${escapeHtml(reloginIssue || '协议重登，获取全部工作区 RT 并推送')}">${savedReloginTask?.id === id ? '重登中…' : '重登'}</button><button type="button" class="saved-account-delete" data-saved-delete-account="${escapeHtml(id)}" ${busy ? 'disabled' : ''}>删除</button></div></td>
       </tr>`;
     }).join('');
-    if (elements.savedAccountsStatus) elements.savedAccountsStatus.textContent = '仅显示状态摘要；完整凭据仍保存在当前浏览器的加密工作区。';
+    if (elements.savedAccountsStatus) elements.savedAccountsStatus.textContent = savedReloginTask?.message || '仅显示状态摘要；完整凭据仍保存在当前浏览器的加密工作区。';
   }
 
   function renderAccounts() {
@@ -3166,7 +3166,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
     }
   }
 
-  async function runPush(buildAccounts, { retry = false, emptyMessage = '', upsert = false, recoverState = false, signal, target = selectedPushTarget() } = {}) {
+  async function runPush(buildAccounts, { retry = false, emptyMessage = '', upsert = false, recoverState = false, signal, target = selectedPushTarget(), monitorOwner = signal ? state.monitorOwner : '' } = {}) {
     if (pushBusy || (monitorBusy && !signal)) return;
     hidePushToast();
     const isCurrent = workspaceTaskIsCurrent(signal);
@@ -3234,7 +3234,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
       submitted = true;
       const result = await remotePushRequest(target, { settings, accounts, upsert, recoverState,
         operationId: operation.operationId, schemaVersion: OPERATION_SCHEMA_VERSION, itemIds: items.map(item => item.itemId),
-        ...(signal ? { monitorOwner: state.monitorOwner } : {}) }, signal);
+        ...(monitorOwner ? { monitorOwner } : {}) }, signal);
       requireCurrentWorkspace(isCurrent);
       applyPushOperationResults(operation, items, result);
       await persistBrowserWorkspace(true, true);
@@ -3262,7 +3262,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
     }
   }
 
-  async function autoPushLoginResults({ ids: selectedIds, upsert = false, signal } = {}) {
+  async function autoPushLoginResults({ ids: selectedIds, upsert = false, signal, target = selectedPushTarget(), monitorOwner = signal ? state.monitorOwner : '' } = {}) {
     return runPush(async target => {
       const ids = selectedIds || [...new Set([...state.loginPersonalIds, ...state.loginBusinessIds])];
       if (!ids.length) return [];
@@ -3273,7 +3273,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
         return plan && plan !== 'free';
       });
       return target === 'sub2api' ? accounts : accounts.map(account => convertSession(account).cpa);
-    }, { emptyMessage: '没有可推送的非 free 账号，已跳过自动推送。', upsert, recoverState: upsert, signal });
+    }, { emptyMessage: '没有可推送的非 free 账号，已跳过自动推送。', upsert, recoverState: upsert, signal, target, monitorOwner });
   }
 
   function hasSavedRefreshToken(account) {
@@ -3307,94 +3307,156 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
     }
   }
 
-  function openSavedReauth(id) {
-    const status = elements.savedAccountsStatus;
-    const findAccount = () => state.browserAccounts.find(item => String(item.id) === id);
-    const account = findAccount();
-    if (!account || historyExpired(account)) return;
-    if (savedAccountTaskActive()) { status.textContent = '当前有任务正在执行，请稍后再重登。'; return; }
-    if (savedAccountPushTarget() !== 'sub2api') { status.textContent = '当前目标不支持仅更新已有账号的重登。'; return; }
-    let settings;
-    try { settings = pushSettings('sub2api'); } catch (error) { status.textContent = error.message; return; }
-    const choices = savedWorkspaces(account);
-    if (!choices.size) { status.textContent = '没有可核对的工作区 ID，未开始重登。'; return; }
-    const controller = new AbortController();
-    savedReauthController = controller;
-    const current = workspaceTaskIsCurrent(controller.signal);
-    const field = name => document.getElementById(`saved-reauth-${name}`);
-    const dialog = field('dialog'), select = field('workspace'), submit = field('submit'), close = field('close');
-    const callback = field('callback'), link = field('link'), hint = field('status');
-    field('email').textContent = account.email;
-    select.replaceChildren(...Array.from(choices, ([key, label]) => new Option(label, key)));
-    select.disabled = choices.size === 1;
-    field('auth').hidden = true;
-    hint.textContent = choices.size === 1 ? '' : '选择本次要更新的工作区。';
-    submit.textContent = '获取登录链接';
-    let session, busy = false;
-    const listeners = { signal: controller.signal };
-    const reset = () => {
-      savedReauthController = undefined;
-      session = undefined;
-      link.removeAttribute('href'); callback.value = ''; field('auth').hidden = true;
-      close.disabled = false; submit.disabled = false;
-      if (dialog.open) dialog.close();
-      scheduleHistoryExpiry();
-    };
-    controller.signal.addEventListener('abort', reset, { once: true });
-    close.addEventListener('click', () => controller.abort(), listeners);
-    dialog.addEventListener('cancel', event => { event.preventDefault(); if (!close.disabled) controller.abort(); }, listeners);
-    dialog.addEventListener('close', () => { if (!dialog.open) controller.abort(); }, listeners);
-    const proceed = async () => {
-      if (!current() || busy) return;
-      const workspace = select.value;
-      const owner = findAccount();
-      if (!owner || historyExpired(owner) || !savedWorkspaces(owner).has(workspace)) { controller.abort(); return; }
-      const target = { settings, workspace, email: owner.email };
-      busy = true; submit.disabled = true; select.disabled = true;
-      let confirmed = false, submitted = false;
-      try {
-        if (!session) {
-          hint.textContent = '正在核对所选分组中的原账号…';
-          session = await remotePushRequest('sub2api/reauth/start', target, controller.signal);
+  function savedAccountReloginIssue(account) {
+    if (!account?.id || !account.email?.includes('@')) return '缺少账号邮箱';
+    if (historyExpired(account)) return '账号已过期';
+    if (account.totp_reset_pending) return '请先完成或核对 2FA 换绑';
+    if (!String(account.openai_password || account.password || '').trim()
+      || !String(account.two_factor_secret || account.twoFactorSecret || '').trim()) return '需要已保存的密码和 2FA 密钥';
+    return '';
+  }
+
+  async function reloginSavedAccount(id) {
+    if (savedAccountTaskActive()) { elements.savedAccountsStatus.textContent = '当前有账号任务正在执行，请稍后重登。'; return; }
+    const account = state.browserAccounts.find(item => String(item.id) === id);
+    const issue = savedAccountReloginIssue(account);
+    if (issue) { elements.savedAccountsStatus.textContent = issue; return; }
+    const target = savedAccountPushTarget();
+    try {
+      pushSettings(target);
+      if (target === 'sub2api') for (const source of ['output', 'login']) normalizeSchedulingSettings(readSub2apiAccountConfig(source));
+      if (!navigator.locks) throw new Error('此浏览器不支持任务协调，请使用新版浏览器及 HTTPS 或 localhost');
+    } catch (error) { elements.savedAccountsStatus.textContent = error.message; return; }
+    const task = { id, controller: new AbortController(), message: `${account.email} · 正在准备协议重登…` };
+    savedReloginTask = task;
+    const signal = task.controller.signal;
+    const current = workspaceTaskIsCurrent(signal);
+    const ownsWorkspace = workspaceTaskIsCurrent();
+    let message = '';
+    renderSavedAccounts();
+    try {
+      await navigator.locks.request('session-converter-monitor', { ifAvailable: true }, async lock => {
+        requireCurrentWorkspace(current);
+        if (!lock) throw new Error('其他标签页正在处理账号，请稍后重登');
+        monitorBusy = true;
+        clearTimeout(monitorTimer);
+        const disabled = [...document.querySelectorAll('#login-workbench input, #login-workbench textarea, #login-workbench select, #login-workbench button, .push-config input, .push-config textarea, .push-config select, .push-config button, #logout-all-sessions, #push-controls input, #push-controls button')]
+          .map(node => ({ node, disabled: node.disabled }));
+        disabled.forEach(({ node }) => { node.disabled = true; });
+        try {
+          state.loginSensitiveValues = [...new Set([...state.loginSensitiveValues, account.openai_password || account.password,
+            account.two_factor_secret || account.twoFactorSecret].filter(Boolean))];
+          const record = ensureLoginProgressRecord(account, state.loginProgress.size);
+          Object.assign(record, { stage: 0, status: 'waiting', logs: [], timings: {}, error: '', terminalReason: '', validationFailure: undefined, workspaceMode: 'all' });
+          appendLoginProgress(record, '手动重登已加入队列', { stage: 0, status: 'waiting' });
+          // A confirmed-invalid Web Session must not trigger another recovery after RT renewal.
+          if (account.session_health === 'session_invalid') {
+            account.session_access_token = ''; account.session_json = '';
+            state.loginSessionIds = state.loginSessionIds.filter(value => String(value) !== id);
+          }
+          await persistBrowserWorkspace(true, true);
           requireCurrentWorkspace(current);
-          link.href = session.url; field('auth').hidden = false;
-          submit.textContent = '完成重登并更新';
-          hint.textContent = `已匹配 Sub2API 账号 #${session.remoteId}，请打开登录页完成授权。`;
-          link.focus();
-          return;
+          const result = await reloginAndPushAccounts([account], { network: selectedLoginProxyNetwork(), signal, target, manual: true });
+          requireCurrentWorkspace(current);
+          const row = result.pipeline.results?.find(item => String(item.id) === id);
+          const loginMessage = row?.ok ? '协议重登成功' : pipelineRtIds(row ? [row] : []).length ? '已取得部分 RT'
+            : `重登未完成：${row?.monitorBusy ? '该账号正在其他任务中处理，请稍后重试' : sanitizeLoginLog(row?.error || monitorStopLabels[row?.terminalReason] || '未取得 RT')}`;
+          message = `${account.email} · ${loginMessage}${result.pushResult ? `；${elements.pushStatus.textContent}` : ''}`;
+        } finally {
+          monitorBusy = false;
+          if (ownsWorkspace()) {
+            disabled.forEach(({ node, disabled: wasDisabled }) => { node.disabled = wasDisabled; });
+            updateLoginExportActions();
+            elements.exportLoginSessions.disabled = state.loginSessionIds.length === 0;
+            updatePushControls();
+          }
         }
-        let returned;
-        try { returned = new URL(callback.value.trim()); } catch { throw new Error('请粘贴本次登录完成后的完整回调地址。'); }
-        if (returned.searchParams.get('state') !== new URL(session.url).searchParams.get('state')) throw new Error('回调不属于本次登录，请检查地址。');
-        close.disabled = true; submitted = true;
-        hint.textContent = '正在核对授权身份并更新原账号…';
-        const result = await remotePushRequest('sub2api/reauth/finish', { ...target, remoteId: session.remoteId,
-          sessionId: session.sessionId, callbackUrl: returned.href }, controller.signal);
-        confirmed = true;
-        requireCurrentWorkspace(current);
-        const index = state.browserAccounts.findIndex(item => String(item.id) === id);
-        if (index < 0 || historyExpired(state.browserAccounts[index]) || result.remoteId !== session.remoteId) throw new Error('本地账号已变化');
-        state.browserAccounts[index] = storeSavedReauth(state.browserAccounts[index], workspace, result.credentials);
-        rebuildSharedAccounts(elements.input.value); updateOutput();
-        await persistBrowserWorkspace(true, true);
-        requireCurrentWorkspace(current);
-        const message = `${account.email} · 重登成功，已更新 Sub2API 原账号 #${session.remoteId}。`;
-        controller.abort(); status.textContent = message;
-      } catch (error) {
-        if (!current()) return;
-        hint.textContent = confirmed ? '远端已更新，但本地保存未确认，请刷新并核对原账号。' : error.message;
-        if (submitted) {
-          session = undefined; callback.value = ''; link.removeAttribute('href'); field('auth').hidden = true;
-          submit.textContent = '重新获取登录链接';
-          if (!confirmed && !error.validation) hint.textContent += '；请先在 Sub2API 核对原账号状态。';
-        }
-      } finally {
-        if (current()) { busy = false; close.disabled = false; submit.disabled = false; select.disabled = Boolean(session) || choices.size === 1; }
+      });
+    } catch (error) {
+      if (current()) {
+        message = `${account.email} · 重登未完成：${sanitizeLoginLog(error.message)}。已保存的结果可在登录进度和推送记录中核对。`;
+        const record = loginProgressRecord(account);
+        if (record && ['waiting', 'running'].includes(record.status)) appendLoginProgress(record, message, { status: 'error', level: 'error' });
+      }
+    } finally {
+      if (savedReloginTask === task) savedReloginTask = null;
+      if (ownsWorkspace()) {
+        renderSavedAccounts();
+        if (message) elements.savedAccountsStatus.textContent = message;
+        persistBrowserWorkspace(true);
+        scheduleHistoryExpiry();
+        scheduleSessionMonitor();
+      }
+    }
+  }
+
+  // Manual recovery and invalid-session monitoring use the same RT and upsert path.
+  async function reloginAndPushAccounts(accounts, { network, signal, target = selectedPushTarget(), manual = false }) {
+    const current = workspaceTaskIsCurrent(signal);
+    const ids = accounts.map(account => String(account.id));
+    const onEvent = (name, data) => {
+      if (!ids.includes(String(data?.id))) return;
+      const record = ensureLoginProgressRecord(data, accounts.findIndex(account => String(account.id) === String(data.id)));
+      if (data.terminalReason) markMonitorStopped(data.id, data.terminalReason);
+      if (name === 'account_timing') updateLoginTimings(record, { [data.stage]: data });
+      if (name === 'account_log') appendLoginProgress(record, data.msg || data.error, {
+        stage: inferLoginStage(data.msg || data.error, record?.stage || 0, data.phase), status: 'running', level: data.level, time: data.time,
+      });
+      if (name === 'account_start') appendLoginProgress(record, manual ? '开始手动协议重登' : '定时测活发现失效，开始协议重登', { stage: 0, status: 'running' });
+      if (name === 'account_done') {
+        record.validationFailure = validationFailureFields(data).validationFailure;
+        record.terminalReason = data.terminalReason || '';
+        record.error = sanitizeLoginLog(data.error || '');
+        if (data.timings) updateLoginTimings(record, data.timings);
+        appendLoginProgress(record, data.ok ? '协议重登完成' : data.monitorBusy ? '账号正在其他任务中处理，请稍后重试'
+          : monitorStopLabels[data.terminalReason] || record.error || '协议重登失败', { stage: data.ok ? 6 : 0, status: data.ok ? 'success' : 'error' });
       }
     };
-    submit.addEventListener('click', proceed, listeners);
-    dialog.showModal();
-    if (choices.size === 1) void proceed();
+    const pipeline = await loginIcloudStream('/api/v2/accounts/protocol-login-pipeline', {
+      ids, workspaceMode: 'all', requireNonPersonal: elements.loginRequireNonPersonal.checked, ...network,
+    }, onEvent, signal);
+    requireCurrentWorkspace(current);
+    const results = (pipeline.results || []).filter(row => ids.includes(String(row.id)));
+    state.loginLastResponse = pipeline;
+    state.loginLastAccounts = [...new Map([...state.loginLastAccounts, ...(pipeline.accounts || [])].map(account => [String(account.id), account])).values()];
+    state.loginLastRtKind = 'all';
+    for (const row of results) {
+      onEvent('account_done', row);
+      if (row.monitorBusy) delete state.monitorRetries[row.id];
+      if (row.ok) { delete state.monitorRetries[row.id]; delete state.monitorStopped[row.id]; }
+      if (manual && !row.monitorBusy) {
+        const cached = state.browserAccounts.find(account => String(account.id) === String(row.id));
+        if (cached) {
+          cached.session_health = row.ok ? 'alive_refreshed' : 'relogin_failed';
+          cached.session_health_detail = sanitizeLoginLog(row.error || '');
+        }
+      }
+    }
+    const successful = results.filter(row => row.ok).map(row => String(row.id));
+    const rtReady = pipelineRtIds(results);
+    recordMonitorRevivals(successful, rtReady.length ? 'pending' : 'skipped', { source: manual ? 'manual' : 'monitor', target });
+    state.loginLastIds = [...new Set([...state.loginLastIds, ...successful])];
+    state.loginPersonalIds = [...new Set([...state.loginPersonalIds, ...results.filter(row => row.personalOk).map(row => String(row.id))])];
+    state.loginBusinessIds = [...new Set([...state.loginBusinessIds, ...results.filter(row => Number(row.businessSuccess) > 0).map(row => String(row.id))])];
+    state.loginSessionIds = state.browserAccounts.filter(account => account.session_access_token).map(account => String(account.id));
+    if (manual && state.loginRetry) {
+      state.loginRetry.ids = state.loginRetry.ids.filter(id => !successful.includes(String(id)));
+      state.loginRetry.accounts = state.loginRetry.accounts.filter(account => !successful.includes(String(account.id)));
+      if (!state.loginRetry.ids.length) state.loginRetry = null;
+    }
+    await persistBrowserWorkspace(true, true);
+    requireCurrentWorkspace(current);
+    let pushResult;
+    if (rtReady.length) {
+      if (manual && savedReloginTask) savedReloginTask.message = `${accounts[0].email} · RT 已获取，正在推送…`;
+      renderSavedAccounts();
+      pushResult = await autoPushLoginResults({ ids: rtReady, upsert: true, signal, target, monitorOwner: network.monitorOwner || '' });
+      requireCurrentWorkspace(current);
+      updateMonitorRevivalPushStatus(successful, pushResult?.ok ? pushResult.imported > 0 ? 'success' : 'skipped' : 'failed');
+    }
+    await persistBrowserWorkspace(true, true);
+    renderSavedAccounts();
+    return { pipeline, pushResult, refreshed: successful.length, pushed: !rtReady.length || Boolean(pushResult?.ok) };
   }
 
   const monitorStopLabels = { account_unavailable: '账号已删除、停用或不存在', password_invalid: '密码错误', totp_invalid: '2FA 凭据错误', self_leave_pending: '自踢结果待确认', sessions_logged_out: '已主动退出全部会话，手动登录后恢复' };
@@ -3430,13 +3492,13 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
     delete state.monitorRetries[id];
   }
 
-  function recordMonitorRevivals(ids, pushStatus = 'pending') {
+  function recordMonitorRevivals(ids, pushStatus = 'pending', metadata = {}) {
     const at = Date.now();
     for (const rawId of ids || []) {
       const id = String(rawId || '');
       if (!id) continue;
       const entries = Array.isArray(state.monitorRevivalHistory[id]) ? state.monitorRevivalHistory[id] : [];
-      entries.push({ at, push: pushStatus });
+      entries.push({ at, push: pushStatus, ...metadata });
       state.monitorRevivalHistory[id] = entries.slice(-20);
     }
   }
@@ -3449,7 +3511,6 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
   }
 
   function monitorEligibility() {
-    if (savedReauthController) return { reason: '等待账号重登完成' };
     if (!state.monitorEnabled) return { reason: '请在推送目标左侧开启定时测活' };
     if (!browserStorageReady || browserStorageCleared || monitorPaused) return { reason: '等待浏览器存储就绪' };
     if (!navigator.locks) return { reason: '此浏览器不支持多标签页任务协调，请使用新版浏览器及 HTTPS' };
@@ -3496,7 +3557,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
       skippedPanel.hidden = !skipped.length;
       document.querySelector('#monitor-skipped-list').innerHTML = skipped.map(account => `<li>${escapeHtml(account.email)} · ${escapeHtml(monitorStopLabels[state.monitorStopped[account.id]] || '需人工处理')}；修正后手动登录成功可恢复。</li>`).join('');
     }
-    if (monitorBusy || monitorPaused || selfLeaveBusy || protocolLogoutBusy) return;
+    if (savedReloginTask || monitorBusy || monitorPaused || selfLeaveBusy || protocolLogoutBusy) return;
     const eligibility = monitorEligibility();
     if (eligibility.reason) {
       renderSessionMonitor(state.monitorEnabled ? `定时测活等待中：${eligibility.reason}。` : '定时测活已关闭。');
@@ -3508,7 +3569,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
   }
 
   async function runSessionMonitor() {
-    if (monitorBusy || selfLeaveBusy || monitorEligibility().reason) { scheduleSessionMonitor(); return; }
+    if (savedReloginTask || monitorBusy || selfLeaveBusy || monitorEligibility().reason) { scheduleSessionMonitor(); return; }
     // A manual login, logout, push or open configuration dialog takes priority.
     if (navigator.onLine === false || elements.startProtocolLogin.disabled || elements.resetLoginTotp.disabled
       || state.logoutInProgress || pushBusy || document.querySelector('dialog[open]')) {
@@ -3599,45 +3660,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
             }
             await persistBrowserWorkspace(true, true);
             requireCurrentWorkspace(isCurrent);
-            const onEvent = (name, data) => {
-              const record = ensureLoginProgressRecord(data, accounts.findIndex(account => String(account.id) === String(data?.id)));
-              if (data.terminalReason) markMonitorStopped(data.id, data.terminalReason);
-              if (record && name === 'account_done') record.validationFailure = validationFailureFields(data).validationFailure;
-              if (record && data.terminalReason) record.terminalReason = data.terminalReason;
-              if (record && data.error) record.error = sanitizeLoginLog(data.error);
-              if (name === 'account_start') appendLoginProgress(record, '定时测活发现失效，开始协议重登', { stage: 0, status: 'running' });
-              if (name === 'account_done') appendLoginProgress(record, data.ok ? '定时重登完成'
-                : data.terminalReason ? `${monitorStopLabels[data.terminalReason]}，已停止自动重试`
-                : data.monitorBusy ? '账号由其他浏览器负责，本轮跳过' : '定时重登失败，稍后重试', { stage: data.ok ? 6 : 0, status: data.ok ? 'success' : 'error' });
-            };
-            const reloginIds = invalid.map(account => String(account.id));
-            const pipeline = await loginIcloudStream('/api/v2/accounts/protocol-login-pipeline', { ids: reloginIds, workspaceMode: 'all', requireNonPersonal: elements.loginRequireNonPersonal.checked, ...network }, onEvent, controller.signal);
-            requireCurrentWorkspace(isCurrent);
-            const pipelineResults = Array.isArray(pipeline.results) ? pipeline.results : [];
-            state.loginLastResponse = pipeline;
-            const accountById = new Map([...state.loginLastAccounts, ...(pipeline.accounts || [])].map(account => [String(account.id), account]));
-            state.loginLastAccounts = [...accountById.values()];
-            state.loginLastRtKind = 'all';
-            for (const row of pipelineResults) {
-              if (row.terminalReason) markMonitorStopped(row.id, row.terminalReason);
-              if (row.monitorBusy) delete state.monitorRetries[row.id];
-            }
-            const successful = pipelineResults.filter(row => row.ok).map(row => String(row.id));
-            const rtReady = pipelineRtIds(pipelineResults);
-            refreshed = successful.length;
-            for (const id of successful) delete state.monitorRetries[id];
-            recordMonitorRevivals(successful, rtReady.length ? 'pending' : 'skipped');
-            state.loginLastIds = [...new Set([...state.loginLastIds, ...successful])];
-            state.loginPersonalIds = [...new Set([...state.loginPersonalIds, ...pipelineResults.filter(row => row.personalOk).map(row => String(row.id))])];
-            state.loginBusinessIds = [...new Set([...state.loginBusinessIds, ...pipelineResults.filter(row => Number(row.businessSuccess) > 0).map(row => String(row.id))])];
-            state.loginSessionIds = state.browserAccounts.filter(account => account.session_access_token).map(account => String(account.id));
-            await persistBrowserWorkspace(true, true);
-            requireCurrentWorkspace(isCurrent);
-            if (rtReady.length) {
-              pushed = Boolean((await autoPushLoginResults({ ids: rtReady, upsert: true, signal: controller.signal }))?.ok);
-              updateMonitorRevivalPushStatus(successful, pushed ? 'success' : 'failed');
-            }
-            renderSavedAccounts();
+            ({ refreshed, pushed } = await reloginAndPushAccounts(invalid, { network, signal: controller.signal }));
           }
           requireCurrentWorkspace(isCurrent);
           const unknown = probe.results.filter(row => row.health === 'probe_failed').length;
@@ -4910,8 +4933,8 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
   elements.savedAccountsSearch?.addEventListener('input', renderSavedAccounts);
   elements.savedAccountsFilter?.addEventListener('change', renderSavedAccounts);
   elements.savedAccountsBody?.addEventListener('click', event => {
-    const reauth = event.target.closest('[data-saved-reauth]');
-    if (reauth) { openSavedReauth(reauth.dataset.savedReauth); return; }
+    const reloginButton = event.target.closest('[data-saved-relogin-account]');
+    if (reloginButton) { void reloginSavedAccount(reloginButton.dataset.savedReloginAccount); return; }
     const pushButton = event.target.closest('[data-saved-push-account]');
     if (pushButton) { void pushSavedAccount(pushButton.dataset.savedPushAccount); return; }
     const deleteButton = event.target.closest('[data-saved-delete-account]');
@@ -5228,7 +5251,6 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
       node, value: node.value, checked: node.checked, disabled: node.disabled, type: node.type,
     }));
     const blockWorkspaceTasks = (release = false) => {
-      savedReauthController?.abort();
       sharedHealth.clear();
       freshHealth.clear();
       knownHealthPlans.clear();
@@ -5238,6 +5260,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
       cancelHealthCheck();
       // A stale tab shares the browser owner ID: only an explicit clear may release it.
       stopSessionMonitor(release);
+      savedReloginTask?.controller.abort();
       monitorLastSummary = '';
       renderSessionMonitor('定时测活已停止：本地数据已清空或其他标签页已更新。');
       browserStorageCleared = true;
@@ -5345,11 +5368,11 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
       disableWorkspaceControls();
     });
     window.addEventListener('pagehide', () => {
-      savedReauthController?.abort();
       clearTimeout(historyExpiryTimer);
       monitorPaused = true;
       clearTimeout(monitorTimer);
       monitorController?.abort();
+      savedReloginTask?.controller.abort();
       persistBrowserWorkspace(true);
     });
     window.addEventListener('pageshow', () => { monitorPaused = false; scheduleHistoryExpiry(); scheduleSessionMonitor(); });

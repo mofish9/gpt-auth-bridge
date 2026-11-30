@@ -79,8 +79,41 @@ test('monitor routes reject a second browser and terminal retries, while manual 
   assert.equal(logins, 1);
   assert.equal(probes, 1);
   fail = false;
+  await monitorCoordinator.run([account.email], owner, async () => {
+    assert.equal((await post('protocol-login-pipeline')).monitorBusy, true);
+    assert.equal(logins, 1, 'Manual recovery must not overlap an active monitor operation');
+  });
   assert.equal((await post('protocol-login-pipeline')).ok, true);
   assert.equal((await post('monitor-lease', owner)).owned, true);
+});
+
+test('manual protocol logins serialize the same email and release their lock after failure', async () => {
+  const account = { id: 'manual', email: 'manual-lock@example.test', password: 'fixture-password', two_factor_secret: 'fixture-totp' };
+  let handler, release, started;
+  const ready = new Promise(resolve => { started = resolve; });
+  const pending = new Promise(resolve => { release = resolve; });
+  let calls = 0;
+  registerProtocolPipelineRoutes({ post(_path, _middleware, route) { handler = route; } }, {
+    requireAdmin() {}, ensureDatabase: async () => {}, findAccountById: () => account,
+    getSessionReloginConcurrency: () => 1, protocolRequestNetwork: () => ({}), publicAccountView: row => ({ id: row.id }),
+    runAllWorkspaceCodexAuthForAccount: async () => { calls++; started(); await pending; throw new Error('fixture network failure'); },
+  });
+  const invoke = async () => {
+    let payload;
+    await handler({ body: { ids: [account.id], workspaceMode: 'all' }, headers: {} }, {
+      status() { return this; }, json(value) { payload = value; },
+    });
+    return payload.results[0];
+  };
+  const first = invoke();
+  await ready;
+  try {
+    assert.equal((await invoke()).monitorBusy, true);
+    assert.equal(calls, 1);
+  } finally { release(); }
+  assert.equal((await first).ok, false);
+  assert.equal((await invoke()).ok, false);
+  assert.equal(calls, 2, 'A failed login must release the exclusive account lock');
 });
 
 test('browser probe route selects request proxy, obeys server concurrency and never returns raw upstream data', async t => {

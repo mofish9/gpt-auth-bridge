@@ -23,7 +23,6 @@ const STATIC_FILES = Object.freeze({
   "/app.js": "app.js",
   "/account-workspace.js": "account-workspace.js",
   "/account-lifetime.js": "account-lifetime.js",
-  "/saved-reauth.js": "saved-reauth.js",
   "/team-checkout.js": "team-checkout.js",
   "/model-evaluation.js": "model-evaluation.js",
   "/evaluation-accounts.js": "evaluation-accounts.js",

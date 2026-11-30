@@ -677,19 +677,6 @@
       </div>
     </div>
 
-    <dialog class="push-config" id="saved-reauth-dialog" aria-labelledby="saved-reauth-title">
-      <div class="push-dialog-heading"><div><h3 id="saved-reauth-title">重登并更新原账号</h3><p id="saved-reauth-email"></p></div><button type="button" class="button button-secondary" id="saved-reauth-close">关闭</button></div>
-      <div class="push-config-body">
-        <label>要更新的工作区<select id="saved-reauth-workspace" data-private></select></label>
-        <div id="saved-reauth-auth" hidden>
-          <p><a id="saved-reauth-link" target="_blank" rel="noopener noreferrer">打开 OpenAI 登录页 ↗</a></p>
-          <p>登录上面的账号并选择对应工作区。浏览器跳到 localhost 后，复制地址栏中的完整地址；即使回调页面打不开，也可以复制。</p>
-          <label>回调地址<input id="saved-reauth-callback" type="password" data-private autocomplete="off" spellcheck="false" placeholder="http://localhost:1455/auth/callback?…" /></label>
-        </div>
-        <p id="saved-reauth-status" class="status-line" role="status" aria-live="polite"></p>
-      </div>
-      <div class="push-config-footer"><span>仅更新已匹配的 Sub2API 账号</span><button type="button" class="button button-primary" id="saved-reauth-submit">获取登录链接</button></div>
-    </dialog>
     <dialog class="push-config device-dialog" id="device-details-dialog" aria-labelledby="device-details-title">
       <div class="push-dialog-heading"><h3 id="device-details-title">在线设备</h3><button type="button" class="button button-secondary" data-close-dialog="device-details-dialog">关闭</button></div>
       <p>当前登录会话，不代表实时联网状态。点击设备查看详情；时间按本机时区显示。</p>

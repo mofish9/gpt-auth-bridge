@@ -85,11 +85,12 @@ export function registerProtocolPipelineRoutes(app, { requireAdmin, ensureDataba
         });
         let result;
         try {
-          result = owner ? await monitorCoordinator.run([account.email], owner, work) : await work();
+          result = owner ? await monitorCoordinator.run([account.email], owner, work)
+            : await monitorCoordinator.runExclusive(account.email, work);
           if (result.terminalReason) monitorCoordinator.record(account, result.terminalReason);
           else if (result.ok) monitorCoordinator.record(account, '');
         } catch (error) {
-          if (error.code !== 'MONITOR_LEASE_LOST') throw error;
+          if (!['MONITOR_LEASE_LOST', 'ACCOUNT_BUSY'].includes(error.code)) throw error;
           result = { id: account.id, email: account.email, ok: false, monitorBusy: true, skipped: true };
         }
         hooks.done?.(result);

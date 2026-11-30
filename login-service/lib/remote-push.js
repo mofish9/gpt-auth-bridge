@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { Sub2ApiClient } from './sub2api-client.js';
-import { startSavedReauth, finishSavedReauth } from './saved-reauth.js';
 import { assertSub2ApiAccountShape } from './export-sub2api.js';
 import { configuredTaskConcurrency } from './batch-concurrency.js';
 import { runAccountTask } from './task-concurrency.js';
@@ -145,9 +144,6 @@ export function registerRemotePushRoutes(app, { fetchImpl = fetch } = {}) {
     } finally { req.body = undefined; }
   });
   const sub2Client = (settings, signal) => new Sub2ApiClient(normalizePushUrl(settings.baseUrl, 'sub2api'), settings.adminApiKey, { fetchImpl, signal });
-  for (const [step, handler] of [['start', startSavedReauth], ['finish', finishSavedReauth]]) {
-    route(`sub2api/reauth/${step}`, (body, signal) => handler(sub2Client(body.settings, signal), body));
-  }
   route('sub2api/groups', async ({ settings = {} }, signal) => {
     const groups = await sub2Client(settings, signal).listGroups();
     return { ok: true, groups: groups.filter(group => !group.platform || ['openai', 'composite'].includes(group.platform)).map(group => ({ id: group.id, name: group.name, platform: group.platform, account_count: group.account_count || 0 })) };

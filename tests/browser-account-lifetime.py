@@ -40,17 +40,6 @@ def main():
                 route.fulfill(json={'ok': True, 'operationId': body['operationId'], 'imported': 1, 'failed': 0,
                                     'results': [{'index': 0, 'itemId': body['itemIds'][0], 'status': 'success', 'retryable': False}]})
 
-            reauth_writes = []
-            page.route('**/api/push/sub2api/reauth/start', lambda route: route.fulfill(json={
-                'ok': True, 'remoteId': 71, 'sessionId': 'fixture', 'url': 'https://auth.openai.com/oauth/authorize?state=fixture'}))
-            def reauthorize(route):
-                body = route.request.post_data_json
-                assert body['remoteId'] == 71 and body['email'] == legacy['email'] and body['workspace'] == 'fixture-personal'
-                reauth_writes.append(body['remoteId'])
-                route.fulfill(json={'ok': True, 'remoteId': 71, 'credentials': {'email': legacy['email'],
-                    'chatgpt_account_id': 'fixture-personal', 'access_token': 'fixture-renewed-at', 'refresh_token': 'fixture-renewed-rt'}})
-            page.route('**/api/push/sub2api/reauth/finish', reauthorize)
-
             page.route('**/api/v2/accounts/export-sub2api', export)
             page.route('**/api/push/sub2api/proxies', lambda route: route.fulfill(json={'proxies': []}))
             for target in ('cpa', 'sub2api'):
@@ -93,25 +82,8 @@ def main():
             page.locator('input[name="push-target"][value="cpa"]').check()
             cpa = deliver()
             assert cpa['type'] == 'codex' and cpa['email'] == legacy['email'] and cpa['refresh_token'] == 'fixture-rt'
-            relogin = row.get_by_role('button', name='重登', exact=True)
-            expect(relogin).to_be_disabled()
-            page.locator('input[name="push-target"][value="sub2api"]').check()
-            relogin.click()
-            expect(page.locator('#saved-reauth-link')).to_be_visible()
-            page.keyboard.press('Escape')
-            expect(page.locator('#saved-reauth-dialog')).to_be_hidden()
-            assert not reauth_writes
-            relogin.click()
-            page.locator('#saved-reauth-callback').fill('http://localhost:1455/auth/callback?state=wrong&code=fixture')
-            page.locator('#saved-reauth-submit').click()
-            expect(page.locator('#saved-reauth-status')).to_contain_text('不属于本次登录')
-            page.locator('#saved-reauth-callback').fill('http://localhost:1455/auth/callback?state=fixture&code=fixture')
-            page.locator('#saved-reauth-submit').click()
-            expect(page.locator('#saved-accounts-status')).to_contain_text('已更新 Sub2API 原账号 #71')
-            assert reauth_writes == [71]
             snapshot = page.evaluate('() => browserWorkspace.read()')
-            assert 'callback?state=' not in json.dumps(snapshot)
-            assert [row['openai_rt'] for row in snapshot['state']['browserAccounts'] if row['id'] == 'legacy'] == ['fixture-renewed-rt']
+            assert [row['openai_rt'] for row in snapshot['state']['browserAccounts'] if row['id'] == 'legacy'] == [legacy['openai_rt']]
             page.clock.install()
             page.reload()
             expect(row).to_contain_text('长效')
