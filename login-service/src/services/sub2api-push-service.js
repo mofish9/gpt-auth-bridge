@@ -2,6 +2,7 @@ import { Sub2ApiClient } from '../../lib/sub2api-client.js';
 import { assertSub2ApiAccountShape } from '../../lib/export-sub2api.js';
 import { normalizeSub2ApiSettings, readSub2ApiSettingsDefaults } from '../../lib/sub2api-settings.js';
 import { sub2PushResults } from '../../lib/remote-push.js';
+import { prepareSub2apiPushAccount } from '../../../docs/account-lifetime.js';
 
 export function readSub2ApiPushConfig(env = process.env) {
   const settings = readSub2ApiSettingsDefaults(env);
@@ -24,6 +25,7 @@ export class Sub2ApiPushService {
   groupTargets() { return this.config.groupIds?.length ? this.config.groupIds : this.config.legacyGroupName; }
   async enqueueImmediate(accounts = []) {
     if (!this.client || !accounts.length) return { enabled: Boolean(this.client), queued: 0, imported: 0 };
+    accounts = accounts.map(account => prepareSub2apiPushAccount(account, this.config));
     for (const account of accounts) assertSub2ApiAccountShape(account);
     try {
       const data = await this.client.importAccounts(accounts, this.groupTargets());

@@ -104,7 +104,7 @@
         <label>
           过期时间
           <input id="sub2api-expires-at" type="datetime-local" step="60" />
-          <small>留空表示不额外设置 Sub2API 调度过期时间。</small>
+          <small>留空或勾选长效：推送名称加「长效-」，不设置调度过期时间。</small>
         </label>
         <label>
           图片桥接策略
@@ -124,7 +124,8 @@
             <option value="http_bridge">HTTP 桥接</option>
           </select>
         </label>
-        <label class="push-checkbox-label wide"><input id="sub2api-auto-pause-on-expired" type="checkbox" checked /> 过期自动暂停调度</label>
+        <label class="push-checkbox-label"><input id="sub2api-long-lived" type="checkbox" /> 是否长效</label>
+        <label class="push-checkbox-label"><input id="sub2api-auto-pause-on-expired" type="checkbox" checked /> 过期自动暂停调度</label>
         <section class="push-scheduling-panel wide" aria-label="调度保护">
           <h4>调度保护</h4>
           <p class="push-scheduling-note">应用于新增账号；已有账号更新凭据时保留远端策略。</p>
@@ -520,9 +521,9 @@
                 </label>
               </div>
               <div class="saved-accounts-table-wrap">
-                <table class="saved-accounts-table">
-                  <thead><tr><th>邮箱</th><th>登录状态</th><th>个人 RT</th><th>Business</th><th>测活</th><th>推送</th><th>复活</th><th class="saved-account-time" title="首次导入到本工具的时间">创建时间</th><th class="saved-account-time">最近更新</th><th>操作</th></tr></thead>
-                  <tbody id="saved-accounts-body"><tr><td colspan="10" class="empty">暂无已保存账号。</td></tr></tbody>
+                <table class="saved-accounts-table" aria-labelledby="saved-accounts-title">
+                  <thead><tr><th scope="col">邮箱</th><th scope="col">登录 / 测活</th><th scope="col">RT 凭据</th><th scope="col">推送 / 复活</th><th scope="col">过期时间</th><th scope="col">操作</th></tr></thead>
+                  <tbody id="saved-accounts-body"><tr><td colspan="6" class="empty">暂无已保存账号。</td></tr></tbody>
                 </table>
               </div>
               <div class="saved-accounts-status" id="saved-accounts-status">账号数据仅来自当前浏览器的加密工作区。</div>
@@ -676,6 +677,19 @@
       </div>
     </div>
 
+    <dialog class="push-config" id="saved-reauth-dialog" aria-labelledby="saved-reauth-title">
+      <div class="push-dialog-heading"><div><h3 id="saved-reauth-title">重登并更新原账号</h3><p id="saved-reauth-email"></p></div><button type="button" class="button button-secondary" id="saved-reauth-close">关闭</button></div>
+      <div class="push-config-body">
+        <label>要更新的工作区<select id="saved-reauth-workspace" data-private></select></label>
+        <div id="saved-reauth-auth" hidden>
+          <p><a id="saved-reauth-link" target="_blank" rel="noopener noreferrer">打开 OpenAI 登录页 ↗</a></p>
+          <p>登录上面的账号并选择对应工作区。浏览器跳到 localhost 后，复制地址栏中的完整地址；即使回调页面打不开，也可以复制。</p>
+          <label>回调地址<input id="saved-reauth-callback" type="password" data-private autocomplete="off" spellcheck="false" placeholder="http://localhost:1455/auth/callback?…" /></label>
+        </div>
+        <p id="saved-reauth-status" class="status-line" role="status" aria-live="polite"></p>
+      </div>
+      <div class="push-config-footer"><span>仅更新已匹配的 Sub2API 账号</span><button type="button" class="button button-primary" id="saved-reauth-submit">获取登录链接</button></div>
+    </dialog>
     <dialog class="push-config device-dialog" id="device-details-dialog" aria-labelledby="device-details-title">
       <div class="push-dialog-heading"><h3 id="device-details-title">在线设备</h3><button type="button" class="button button-secondary" data-close-dialog="device-details-dialog">关闭</button></div>
       <p>当前登录会话，不代表实时联网状态。点击设备查看详情；时间按本机时区显示。</p>
@@ -701,10 +715,11 @@
             <label>优先级<input id="login-sub2-priority" type="number" min="1" max="100" step="1" value="1" /></label>
             <label>负载因子<input id="login-sub2-load-factor" type="number" min="1" max="10000" step="1" value="1000" /></label>
             <label>指纹收敛<select id="login-sub2-fingerprint-mode"><option value="off">关闭（透传）</option><option value="device">仅设备</option><option value="session" selected>设备+会话</option><option value="full">完全收敛</option></select></label>
-            <label>过期时间<input id="login-sub2-expires-at" type="datetime-local" step="60" /><small>留空表示不额外设置 Sub2API 调度过期时间。</small></label>
+            <label>过期时间<input id="login-sub2-expires-at" type="datetime-local" step="60" /><small>留空或勾选长效：推送名称加「长效-」，不设置调度过期时间。</small></label>
             <label>图片桥接策略<select id="login-sub2-image-bridge-strategy"><option value="inherit" selected>跟随渠道</option><option value="enabled">启用 Hosted 桥接</option><option value="disabled">不注入 Hosted 工具</option><option value="strip">移除客户端图片工具</option></select></label>
             <label>WS mode<select id="login-sub2-ws-mode"><option value="off" selected>关闭</option><option value="ctx_pool">上下文池</option><option value="passthrough">透传</option><option value="http_bridge">HTTP 桥接</option></select></label>
-            <label class="push-checkbox-label wide"><input id="login-sub2-auto-pause-on-expired" type="checkbox" checked /> 过期自动暂停调度</label>
+            <label class="push-checkbox-label"><input id="login-sub2-long-lived" type="checkbox" /> 是否长效</label>
+            <label class="push-checkbox-label"><input id="login-sub2-auto-pause-on-expired" type="checkbox" checked /> 过期自动暂停调度</label>
         <section class="push-scheduling-panel wide" aria-label="调度保护">
           <h4>调度保护</h4>
           <p class="push-scheduling-note">应用于新增账号；已有账号更新凭据时保留远端策略。</p>

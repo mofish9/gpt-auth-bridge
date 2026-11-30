@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import vm from 'node:vm';
 import { splitPasswordTotpLine } from '../docs/login-account-format.js';
+import { configuredExpiry, prepareSub2apiPushAccount, historyExpired } from '../docs/account-lifetime.js';
+import { savedWorkspaces } from '../docs/saved-reauth.js';
 import { projectLoginAccounts, sharedAccountKey, healthCredentialKey, mergeSharedAccounts, loginCredentialLines } from '../docs/account-workspace.js';
 import { SCHEDULING_FIELDS, normalizeSchedulingSettings, applySchedulingCredentials, pickSchedulingCredentials } from '../docs/sub2api-scheduling.js';
 import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent } from '../docs/operation-contract.js';
@@ -100,6 +102,7 @@ function loadPageScript(options = {}) {
   };
 
   const context = {
+    configuredExpiry, prepareSub2apiPushAccount, historyExpired, savedWorkspaces,
     SCHEDULING_FIELDS, normalizeSchedulingSettings, applySchedulingCredentials, pickSchedulingCredentials,
     projectLoginAccounts, sharedAccountKey, healthCredentialKey, mergeSharedAccounts, loginCredentialLines,
     // Model evaluation has its own browser integration coverage.

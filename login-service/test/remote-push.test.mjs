@@ -9,6 +9,44 @@ import { monitorCoordinator } from '../src/services/monitor-coordinator.js';
 const sub2Account = name => ({ name, platform: 'openai', type: 'oauth', credentials: { access_token: 'fixture-access', refresh_token: 'fixture-rt', email: name } });
 const cpaAccount = id => ({ type: 'codex', email: 'fixture@example.com', account_id: id, access_token: 'fixture-access', refresh_token: `fixture-${id}` });
 
+test('interactive reauth can only write to the original unique account after matching the authorized identity', async testContext => {
+  const email = 'saved@example.test', workspace = 'saved-workspace';
+  const row = { ...sub2Account(email), id: 71, group_ids: [7], proxy_id: 8 };
+  row.credentials.chatgpt_account_id = workspace;
+  let rows = [row], authorizedEmail = email, authorizedWorkspace = workspace;
+  const writes = [];
+  const callback = 'http://localhost:1455/auth/callback';
+  const push = await fixture(testContext, async (url, opts) => {
+    const path = new URL(url).pathname.split('/admin/')[1];
+    if (opts.method === 'GET' && path === 'accounts') return Response.json({ data: { items: rows, total: rows.length } });
+    const body = JSON.parse(opts.body);
+    if (path === 'openai/generate-auth-url') return Response.json({ data: { session_id: 'fixture',
+      auth_url: `https://auth.openai.com/oauth/authorize?state=fixture&redirect_uri=${encodeURIComponent(callback)}` } });
+    if (path === 'openai/exchange-code') {
+      assert.equal(body.proxy_id, 8);
+      return Response.json({ data: { ...row.credentials, email: authorizedEmail, chatgpt_account_id: authorizedWorkspace } });
+    }
+    writes.push(path);
+    assert.deepEqual(Object.keys(body).sort(), ['credentials', 'type']);
+    return Response.json({ data: { id: 71 } });
+  });
+  const args = { email, workspace, settings: { baseUrl: 'https://sub2.test', adminApiKey: 'fixture', groupIds: [7] } };
+  const started = await push('sub2api/reauth/start', args);
+  assert.equal(started.body.remoteId, 71);
+  const finish = { ...args, remoteId: 71, sessionId: 'fixture', callbackUrl: `${callback}?state=fixture&code=example` };
+  for (rows of [[], [row, { ...row, id: 72 }], [{ ...row, id: 73 }]]) {
+    assert.equal((await push('sub2api/reauth/finish', finish)).status, 400);
+  }
+  rows = [row];
+  for ([authorizedEmail, authorizedWorkspace] of [['other@example.test', workspace], [email, 'another-workspace']]) {
+    assert.equal((await push('sub2api/reauth/finish', finish)).status, 400);
+  }
+  assert.deepEqual(writes, []);
+  authorizedEmail = email; authorizedWorkspace = workspace;
+  assert.equal((await push('sub2api/reauth/finish', finish)).body.remoteId, 71);
+  assert.deepEqual(writes, ['accounts/71/apply-oauth-credentials']);
+});
+
 test('Sub2API group discovery includes OpenAI and composite groups and accepts legacy groups', async t => {
   const groups = [
     { id: 40, name: 'OpenAI A', platform: 'openai', account_count: 2 },

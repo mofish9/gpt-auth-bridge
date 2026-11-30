@@ -6,6 +6,8 @@ import { SCHEDULING_FIELDS, normalizeSchedulingSettings, applySchedulingCredenti
 import { projectLoginAccounts, sharedAccountKey, healthCredentialKey, mergeSharedAccounts, loginCredentialLines } from './account-workspace.js';
 import { validationFailureHint, validationFailureFields, validationFailureLabel } from './validation-failure.js';
 import { describeCurlFailure } from './curl-failure.js';
+import { configuredExpiry, prepareSub2apiPushAccount, historyExpired } from './account-lifetime.js';
+import { savedWorkspaces, storeSavedReauth } from './saved-reauth.js';
 import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent } from './operation-contract.js';
 
 (async () => {
@@ -90,6 +92,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
   });
   const state = createWorkspaceState();
   let pushBusy = false;
+  let savedReauthController;
   let pushToastTimer;
   let monitorTimer;
   let monitorController;
@@ -110,6 +113,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
   let browserStorageAvailable = false;
   let browserStorageCleared = false;
   let browserSaveTimer;
+  let historyExpiryTimer;
   let browserSaveInFlight = null;
   let workspaceGeneration = 0;
   let clearingBrowserData = false;
@@ -136,7 +140,12 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
     const isCurrent = workspaceTaskIsCurrent();
     const previousSources = JSON.stringify(projectLoginAccounts(state.browserAccounts));
     const accounts = new Map(state.browserAccounts.map(account => [String(account.id), account]));
-    for (const account of snapshot.accounts || []) accounts.set(String(account.id), account);
+    for (const account of snapshot.accounts || []) {
+      const key = String(account.id);
+      const previous = accounts.get(key);
+      accounts.set(key, { ...account, historyExpiresAt: previous && Object.hasOwn(previous, 'historyExpiresAt')
+        ? previous.historyExpiresAt : configuredExpiry(state.browserSettings.sub2apiSettings) });
+    }
     state.browserAccounts = [...accounts.values()];
     for (const [key, value] of Object.entries(snapshot.settings || {})) {
       state.browserSettings[key] = { ...state.browserSettings[key], ...value };
@@ -148,7 +157,10 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
     // Credentials are a durable boundary even when they arrive as a partial SSE
     // snapshot. The caller waits before displaying completion or sending work.
     await persistBrowserWorkspace(true, true);
-    if (isCurrent() && previousSources !== JSON.stringify(projectLoginAccounts(state.browserAccounts))) scheduleConvert();
+    if (isCurrent()) {
+      scheduleHistoryExpiry();
+      if (previousSources !== JSON.stringify(projectLoginAccounts(state.browserAccounts))) scheduleConvert();
+    }
   }
   function browserFields() {
     return [...document.querySelectorAll('input, textarea, select')]
@@ -922,9 +934,10 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
 
   function applySub2apiOutputConfig(account) {
     const settings = normalizeSub2apiAccountConfig(state.browserSettings.sub2apiSettings);
+    const expiry = configuredExpiry(settings);
     const shouldSetAutoPause = settings.autoPauseOnExpired === false
       || Object.prototype.hasOwnProperty.call(account || {}, 'auto_pause_on_expired')
-      || settings.expiresAt != null;
+      || expiry != null;
     const extra = { ...(account?.extra || {}) };
     if (settings.imageBridgeStrategy === 'inherit') {
       delete extra.codex_image_generation_bridge;
@@ -946,7 +959,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
       load_factor: settings.loadFactor,
       priority: settings.priority,
       ...(shouldSetAutoPause ? { auto_pause_on_expired: settings.autoPauseOnExpired } : {}),
-      ...(settings.expiresAt != null ? { expires_at: settings.expiresAt } : {}),
+      ...(settings.longLived ? { expires_at: undefined } : expiry != null ? { expires_at: expiry } : {}),
       credentials: {
         ...applySchedulingCredentials(account?.credentials || {}, settings),
         model_mapping: Object.fromEntries(settings.models.map((model) => [model, model])),
@@ -1993,13 +2006,9 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
   }
 
   function savedAccountPush(account) {
-    const identity = pushAccountIdentity(account);
     for (const operation of [...(state.pushOperations || [])].reverse()) {
       for (const item of [...(operation.items || [])].reverse()) {
-        const itemIdentity = item.identity
-          ? `${item.identity.email || ''}:${item.identity.accountId || ''}`.toLowerCase()
-          : pushAccountIdentity(item.account);
-        if (itemIdentity !== identity) continue;
+        if (!savedAccountIdentityMatches(item, account)) continue;
         const target = operation.target === 'cpa' ? 'CPA' : 'Sub2API';
         const labels = { success: '成功', failed: '失败', unknown: '待核对', pending: '处理中', inflight: '处理中' };
         return { text: `${target} · ${labels[item.status] || '未知'}`, tone: item.status === 'success' ? 'ok' : item.status === 'failed' ? 'error' : 'warn' };
@@ -2080,7 +2089,6 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
   function removeSavedAccountFromLocalState(account) {
     const id = String(account.id || '');
     const email = String(account.email || '').trim().toLowerCase();
-    rememberLoginAccountKeys();
     state.browserAccounts = state.browserAccounts.filter(item => String(item?.id || '') !== id);
     for (const key of ['loginLastIds', 'loginSessionIds', 'loginPersonalIds', 'loginBusinessIds']) {
       state[key] = (state[key] || []).filter(value => String(value) !== id);
@@ -2123,6 +2131,9 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
       elements.loginResetOutput?.classList.toggle('hidden', !elements.loginResetCredentials.textContent);
     }
     removeSavedAccountFromPushHistory(account);
+  }
+
+  function refreshAfterAccountRemoval() {
     elements.loginAccountCount.textContent = `${countLoginAccountLines()} 个账号`;
     renderLoginProgress();
     cancelHealthCheck();
@@ -2134,8 +2145,39 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
     updatePushControls();
   }
 
+  function savedAccountTaskActive() {
+    return monitorBusy || pushBusy || savedReauthController || selfLeaveBusy || protocolLogoutBusy || evaluationLogoutBusy || state.logoutInProgress
+      || elements.startProtocolLogin.disabled || elements.resetLoginTotp.disabled || modelEvaluation.isRunning?.();
+  }
+
+  function scheduleHistoryExpiry() {
+    clearTimeout(historyExpiryTimer);
+    if (!browserStorageReady || browserStorageCleared || monitorPaused) return;
+    const dates = state.browserAccounts.map(account => account.historyExpiresAt).filter(value => Number.isSafeInteger(value) && value > 0);
+    if (!dates.length) return;
+    const wait = Math.min(...dates) * 1000 - Date.now();
+    historyExpiryTimer = setTimeout(cleanExpiredHistory, Math.min(2_147_000_000, Math.max(wait, savedAccountTaskActive() ? 1000 : 0)));
+  }
+
+  async function cleanExpiredHistory() {
+    if (!browserStorageReady || browserStorageCleared || monitorPaused) return;
+    const expired = state.browserAccounts.filter(account => historyExpired(account));
+    if (expired.length && !savedAccountTaskActive()) {
+      rememberLoginAccountKeys();
+      for (const account of expired) removeSavedAccountFromLocalState(account);
+      refreshAfterAccountRemoval();
+      try { await persistBrowserWorkspace(true, true); }
+      catch (error) {
+        if (error?.code === 'WORKSPACE_CONFLICT') window.location.reload();
+        else elements.savedAccountsStatus.textContent = '过期记录清理未能保存，请刷新后重试。';
+        return;
+      }
+    }
+    scheduleHistoryExpiry();
+  }
+
   async function deleteSavedAccount(accountId) {
-    if (monitorBusy || pushBusy || selfLeaveBusy || protocolLogoutBusy || elements.startProtocolLogin.disabled || elements.resetLoginTotp.disabled) {
+    if (savedAccountTaskActive()) {
       if (elements.savedAccountsStatus) elements.savedAccountsStatus.textContent = '当前有账号任务正在执行，请完成后再删除。';
       return;
     }
@@ -2143,7 +2185,9 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
     if (!account) return;
     const email = String(account.email || '').trim() || '未知邮箱';
     if (typeof window.confirm === 'function' && !window.confirm(`确认删除已保存账号「${email}」？\n\n将删除当前浏览器中的密码、2FA、Session、RT、测活记录、复活记录和相关推送历史。不会删除 Sub2API 或 CPA 中的远端账号。此操作无法撤销。`)) return;
+    rememberLoginAccountKeys();
     removeSavedAccountFromLocalState(account);
+    refreshAfterAccountRemoval();
     try {
       await persistBrowserWorkspace(true, true);
     } catch (error) {
@@ -2179,13 +2223,14 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
 
     elements.savedAccountsCount.textContent = query || filter !== 'all' ? `${matches.length}/${accounts.length} 个账号` : `${accounts.length} 个账号`;
     if (!matches.length) {
-      elements.savedAccountsBody.innerHTML = `<tr><td colspan="10" class="empty">${accounts.length ? '没有符合筛选条件的账号。' : '暂无已保存账号。'}</td></tr>`;
+      elements.savedAccountsBody.innerHTML = `<tr><td colspan="6" class="empty">${accounts.length ? '没有符合筛选条件的账号。' : '暂无已保存账号。'}</td></tr>`;
       if (elements.savedAccountsStatus) elements.savedAccountsStatus.textContent = accounts.length
         ? '可调整搜索或筛选条件。凭据、Cookie 和完整 Token 不会显示。'
         : '账号数据仅来自当前浏览器的加密工作区。';
       return;
     }
 
+    const openDetails = new Set(Array.from(elements.savedAccountsBody.querySelectorAll('details[open]'), detail => detail.dataset.detailKey));
     elements.savedAccountsBody.innerHTML = matches.map(account => {
       const id = String(account.id || '');
       const hasSession = Boolean(String(account.session_access_token || '').trim());
@@ -2203,27 +2248,26 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
       const businessTone = String(account.business_join_status || '').toLowerCase() === 'failed' ? 'error' : businessCount ? 'ok' : '';
       const push = savedAccountPush(account);
       const revivals = savedAccountRevivals(account);
-      const latestRevival = revivals.at(-1);
-      const revivalCell = latestRevival ? `<details class="saved-account-revivals"><summary>${escapeHtml(formatLoginTime(latestRevival.at))} · ${revivals.length} 次</summary><ul>${revivals.slice().reverse().map(entry => `<li>${escapeHtml(formatLoginTime(entry.at))}${entry.push === 'success' ? ' · Sub2API 已推送' : entry.push === 'failed' ? ' · 推送失败' : entry.push === 'skipped' ? ' · 未推送' : ''}</li>`).join('')}</ul></details>` : savedAccountBadge('无');
+      const detailAttrs = kind => `data-detail-key="${escapeHtml(`${id}:${kind}`)}"${openDetails.has(`${id}:${kind}`) ? ' open' : ''}`;
+      const revivalCell = revivals.length ? `<details class="saved-account-revivals" ${detailAttrs('revivals')}><summary>复活 ${revivals.length} 次</summary><ul>${revivals.slice().reverse().map(entry => `<li>${escapeHtml(formatLoginTime(entry.at))}${entry.push === 'success' ? ' · Sub2API 已推送' : entry.push === 'failed' ? ' · 推送失败' : entry.push === 'skipped' ? ' · 未推送' : ''}</li>`).join('')}</ul></details>` : '<span class="saved-account-secondary">无复活记录</span>';
       const email = String(account.email || '').trim();
       const accountInput = [account.email, account.openai_password || account.password, account.two_factor_secret || account.twoFactorSecret]
         .map(value => String(value || '').trim());
       const accountCopy = accountInput.every(Boolean)
         ? `<button type="button" class="saved-account-copy saved-account-input-copy" data-saved-copy-kind="account" data-saved-account-id="${escapeHtml(id)}">复制账号</button>`
         : savedAccountBadge('账号信息不完整');
-      const personalCopy = hasRt ? `<button type="button" class="saved-account-copy" data-saved-copy-kind="personal-rt" data-saved-account-id="${escapeHtml(id)}">复制 RT</button>` : savedAccountBadge('无');
-      const businessCopy = businessCount ? `<button type="button" class="saved-account-copy" data-saved-copy-kind="business-rt" data-saved-account-id="${escapeHtml(id)}">复制 RT${businessCount > 1 ? `（${businessCount}）` : ''}</button>` : savedAccountBadge(businessText, businessTone);
+      const personalCopy = hasRt ? `<button type="button" class="saved-account-copy" data-saved-copy-kind="personal-rt" data-saved-account-id="${escapeHtml(id)}" title="复制个人 RT">复制个人 RT</button>` : '<span class="saved-account-secondary">个人：无</span>';
+      const businessCopy = businessCount ? `<button type="button" class="saved-account-copy" data-saved-copy-kind="business-rt" data-saved-account-id="${escapeHtml(id)}" title="复制 Business RT">复制 Business${businessCount > 1 ? ` ×${businessCount}` : ''}</button>` : savedAccountBadge(`Business：${businessText}`, businessTone);
+      const expiry = !Object.hasOwn(account, 'historyExpiresAt') ? '未记录' : account.historyExpiresAt === null ? '长效' : formatLoginTime(account.historyExpiresAt * 1000);
+      const canPush = hasSavedRefreshToken(account) && !historyExpired(account);
+      const reauthHint = historyExpired(account) ? '账号已过期' : savedAccountPushTarget() !== 'sub2api' ? 'CPA 不支持仅更新已有账号的重登' : !savedWorkspaces(account).size ? '缺少已有工作区 ID，无法核对原账号' : '';
       return `<tr>
-        <td><button type="button" class="saved-account-copy saved-account-email-copy" data-saved-copy-kind="email" data-saved-account-id="${escapeHtml(id)}" title="点击复制邮箱">${escapeHtml(email || '未知邮箱')}</button>${accountCopy}</td>
-        <td>${savedAccountBadge(loginStatus.text, loginStatus.tone || (attention ? 'warn' : ''))}</td>
-        <td>${personalCopy}</td>
-        <td>${businessCopy}</td>
-        <td>${savedAccountBadge(healthText, healthTone)}</td>
-        <td>${savedAccountBadge(push.text, push.tone)}</td>
-        <td>${revivalCell}</td>
-        <td class="saved-account-time">${escapeHtml(formatLoginTime(account.createdAt || account.created_at))}</td>
-        <td class="saved-account-time">${escapeHtml(formatLoginTime(account.updatedAt || account.createdAt) || '-')}</td>
-        <td><button type="button" class="saved-account-delete" data-saved-delete-account="${escapeHtml(id)}">删除</button></td>
+        <td class="saved-account-owner"><button type="button" class="saved-account-copy saved-account-email-copy" data-saved-copy-kind="email" data-saved-account-id="${escapeHtml(id)}" title="点击复制邮箱">${escapeHtml(email || '未知邮箱')}</button>${accountCopy}</td>
+        <td data-label="登录 / 测活"><div class="saved-account-stack">${savedAccountBadge(loginStatus.text, loginStatus.tone || (attention ? 'warn' : ''))}${savedAccountBadge(`测活：${healthText}`, healthTone)}</div></td>
+        <td data-label="RT 凭据"><div class="saved-account-stack">${personalCopy}${businessCopy}</div></td>
+        <td data-label="推送 / 复活"><div class="saved-account-stack">${savedAccountBadge(push.text, push.tone)}${revivalCell}</div></td>
+        <td data-label="过期时间"><div class="saved-account-stack">${escapeHtml(expiry)}<details ${detailAttrs('times')}><summary>时间记录</summary><dl class="saved-account-dates"><dt>创建时间</dt><dd>${escapeHtml(formatLoginTime(account.createdAt || account.created_at))}</dd><dt>最近更新</dt><dd>${escapeHtml(formatLoginTime(account.updatedAt || account.createdAt))}</dd></dl></details></div></td>
+        <td class="saved-account-operations"><div class="saved-account-actions"><button type="button" class="saved-account-copy" data-saved-push-account="${escapeHtml(id)}" ${canPush ? '' : 'disabled'} title="${canPush ? `推送到 ${savedAccountPushTarget() === 'cpa' ? 'CPA' : 'Sub2API'}` : '需要未过期的账号和可用 RT'}">推送</button><button type="button" class="saved-account-copy" data-saved-reauth="${escapeHtml(id)}" ${reauthHint ? 'disabled' : ''} title="${reauthHint || '重新登录并更新原账号'}">重登</button><button type="button" class="saved-account-delete" data-saved-delete-account="${escapeHtml(id)}">删除</button></div></td>
       </tr>`;
     }).join('');
     if (elements.savedAccountsStatus) elements.savedAccountsStatus.textContent = '仅显示状态摘要；完整凭据仍保存在当前浏览器的加密工作区。';
@@ -3146,7 +3190,10 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
         recoverState = operation.recoverState === true;
         items = operation.items.filter(item => item.account && !item.disabled && item.status === 'failed' && item.retryable === true);
         accounts = items.map(item => item.account);
-      } else accounts = await buildAccounts(target);
+      } else {
+        accounts = await buildAccounts(target);
+        if (target === 'sub2api') accounts = accounts.map(account => prepareSub2apiPushAccount(account, settings));
+      }
       requireCurrentWorkspace(isCurrent);
       if (!accounts.length) {
         if (!emptyMessage) throw new Error('当前范围没有可推送的账号');
@@ -3229,6 +3276,127 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
     }, { emptyMessage: '没有可推送的非 free 账号，已跳过自动推送。', upsert, recoverState: upsert, signal });
   }
 
+  function hasSavedRefreshToken(account) {
+    return Boolean(String(account.openai_rt || '').trim() || String(account.business_openai_rt || '').trim()
+      || account.business_workspace_credentials?.some(row => row.status !== 'left' && String(row.refreshToken || row.refresh_token || '').trim()));
+  }
+
+  function savedAccountPushTarget() {
+    const selected = selectedPushTarget();
+    if (selected !== 'none') return selected;
+    const sub2 = state.browserSettings.sub2apiSettings;
+    return !(sub2?.baseUrl && sub2.adminApiKey && sub2.groupIds?.length) && state.cpaSettings?.baseUrl && state.cpaSettings.managementKey ? 'cpa' : 'sub2api';
+  }
+
+  async function pushSavedAccount(id) {
+    if (savedAccountTaskActive()) { elements.savedAccountsStatus.textContent = '当前有任务正在执行，请稍后再推送。'; return; }
+    const account = state.browserAccounts.find(item => String(item.id) === id);
+    if (!account || !hasSavedRefreshToken(account) || historyExpired(account)) { scheduleHistoryExpiry(); return; }
+    const target = savedAccountPushTarget();
+    const current = workspaceTaskIsCurrent();
+    const result = await runPush(async () => {
+      const data = await loginIcloudRequest('/api/v2/accounts/export-sub2api', { ids: [id], rtKind: 'all', validateSession: false });
+      if (historyExpired(account)) throw new Error('该账号已过期');
+      const accounts = buildLoginSub2apiPayload(data).accounts.filter(item => String(item.credentials?.refresh_token || '').trim());
+      if (!accounts.length) throw new Error('该账号没有可导出的 RT');
+      return target === 'cpa' ? accounts.map(item => convertSession(item).cpa) : accounts;
+    }, { target, upsert: true });
+    if (current()) {
+      renderSavedAccounts();
+      elements.savedAccountsStatus.textContent = `${account.email} · ${elements.pushStatus.textContent || (result?.ok ? '已推送' : '未完成推送')}`;
+    }
+  }
+
+  function openSavedReauth(id) {
+    const status = elements.savedAccountsStatus;
+    const findAccount = () => state.browserAccounts.find(item => String(item.id) === id);
+    const account = findAccount();
+    if (!account || historyExpired(account)) return;
+    if (savedAccountTaskActive()) { status.textContent = '当前有任务正在执行，请稍后再重登。'; return; }
+    if (savedAccountPushTarget() !== 'sub2api') { status.textContent = '当前目标不支持仅更新已有账号的重登。'; return; }
+    let settings;
+    try { settings = pushSettings('sub2api'); } catch (error) { status.textContent = error.message; return; }
+    const choices = savedWorkspaces(account);
+    if (!choices.size) { status.textContent = '没有可核对的工作区 ID，未开始重登。'; return; }
+    const controller = new AbortController();
+    savedReauthController = controller;
+    const current = workspaceTaskIsCurrent(controller.signal);
+    const field = name => document.getElementById(`saved-reauth-${name}`);
+    const dialog = field('dialog'), select = field('workspace'), submit = field('submit'), close = field('close');
+    const callback = field('callback'), link = field('link'), hint = field('status');
+    field('email').textContent = account.email;
+    select.replaceChildren(...Array.from(choices, ([key, label]) => new Option(label, key)));
+    select.disabled = choices.size === 1;
+    field('auth').hidden = true;
+    hint.textContent = choices.size === 1 ? '' : '选择本次要更新的工作区。';
+    submit.textContent = '获取登录链接';
+    let session, busy = false;
+    const listeners = { signal: controller.signal };
+    const reset = () => {
+      savedReauthController = undefined;
+      session = undefined;
+      link.removeAttribute('href'); callback.value = ''; field('auth').hidden = true;
+      close.disabled = false; submit.disabled = false;
+      if (dialog.open) dialog.close();
+      scheduleHistoryExpiry();
+    };
+    controller.signal.addEventListener('abort', reset, { once: true });
+    close.addEventListener('click', () => controller.abort(), listeners);
+    dialog.addEventListener('cancel', event => { event.preventDefault(); if (!close.disabled) controller.abort(); }, listeners);
+    dialog.addEventListener('close', () => { if (!dialog.open) controller.abort(); }, listeners);
+    const proceed = async () => {
+      if (!current() || busy) return;
+      const workspace = select.value;
+      const owner = findAccount();
+      if (!owner || historyExpired(owner) || !savedWorkspaces(owner).has(workspace)) { controller.abort(); return; }
+      const target = { settings, workspace, email: owner.email };
+      busy = true; submit.disabled = true; select.disabled = true;
+      let confirmed = false, submitted = false;
+      try {
+        if (!session) {
+          hint.textContent = '正在核对所选分组中的原账号…';
+          session = await remotePushRequest('sub2api/reauth/start', target, controller.signal);
+          requireCurrentWorkspace(current);
+          link.href = session.url; field('auth').hidden = false;
+          submit.textContent = '完成重登并更新';
+          hint.textContent = `已匹配 Sub2API 账号 #${session.remoteId}，请打开登录页完成授权。`;
+          link.focus();
+          return;
+        }
+        let returned;
+        try { returned = new URL(callback.value.trim()); } catch { throw new Error('请粘贴本次登录完成后的完整回调地址。'); }
+        if (returned.searchParams.get('state') !== new URL(session.url).searchParams.get('state')) throw new Error('回调不属于本次登录，请检查地址。');
+        close.disabled = true; submitted = true;
+        hint.textContent = '正在核对授权身份并更新原账号…';
+        const result = await remotePushRequest('sub2api/reauth/finish', { ...target, remoteId: session.remoteId,
+          sessionId: session.sessionId, callbackUrl: returned.href }, controller.signal);
+        confirmed = true;
+        requireCurrentWorkspace(current);
+        const index = state.browserAccounts.findIndex(item => String(item.id) === id);
+        if (index < 0 || historyExpired(state.browserAccounts[index]) || result.remoteId !== session.remoteId) throw new Error('本地账号已变化');
+        state.browserAccounts[index] = storeSavedReauth(state.browserAccounts[index], workspace, result.credentials);
+        rebuildSharedAccounts(elements.input.value); updateOutput();
+        await persistBrowserWorkspace(true, true);
+        requireCurrentWorkspace(current);
+        const message = `${account.email} · 重登成功，已更新 Sub2API 原账号 #${session.remoteId}。`;
+        controller.abort(); status.textContent = message;
+      } catch (error) {
+        if (!current()) return;
+        hint.textContent = confirmed ? '远端已更新，但本地保存未确认，请刷新并核对原账号。' : error.message;
+        if (submitted) {
+          session = undefined; callback.value = ''; link.removeAttribute('href'); field('auth').hidden = true;
+          submit.textContent = '重新获取登录链接';
+          if (!confirmed && !error.validation) hint.textContent += '；请先在 Sub2API 核对原账号状态。';
+        }
+      } finally {
+        if (current()) { busy = false; close.disabled = false; submit.disabled = false; select.disabled = Boolean(session) || choices.size === 1; }
+      }
+    };
+    submit.addEventListener('click', proceed, listeners);
+    dialog.showModal();
+    if (choices.size === 1) void proceed();
+  }
+
   const monitorStopLabels = { account_unavailable: '账号已删除、停用或不存在', password_invalid: '密码错误', totp_invalid: '2FA 凭据错误', self_leave_pending: '自踢结果待确认', sessions_logged_out: '已主动退出全部会话，手动登录后恢复' };
 
   async function monitorLeaseRequest(accounts, owner, action = 'claim', signal) {
@@ -3281,6 +3449,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
   }
 
   function monitorEligibility() {
+    if (savedReauthController) return { reason: '等待账号重登完成' };
     if (!state.monitorEnabled) return { reason: '请在推送目标左侧开启定时测活' };
     if (!browserStorageReady || browserStorageCleared || monitorPaused) return { reason: '等待浏览器存储就绪' };
     if (!navigator.locks) return { reason: '此浏览器不支持多标签页任务协调，请使用新版浏览器及 HTTPS' };
@@ -3505,14 +3674,14 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
       ...scheduling,
       accountConcurrency: elements.loginSub2Concurrency, priority: elements.loginSub2Priority,
       loadFactor: elements.loginSub2LoadFactor, fingerprintMode: elements.loginSub2FingerprintMode,
-      expiresAt: elements.loginSub2ExpiresAt, imageBridgeStrategy: elements.loginSub2ImageBridgeStrategy,
+      longLived: document.getElementById('login-sub2-long-lived'), expiresAt: elements.loginSub2ExpiresAt, imageBridgeStrategy: elements.loginSub2ImageBridgeStrategy,
       wsMode: elements.loginSub2WsMode, autoPauseOnExpired: elements.loginSub2AutoPauseOnExpired,
       models: elements.loginSub2Models,
     } : {
       ...scheduling,
       accountConcurrency: elements.sub2apiConcurrency, priority: elements.sub2apiPriority,
       loadFactor: elements.sub2apiLoadFactor, fingerprintMode: elements.sub2apiFingerprintMode,
-      expiresAt: elements.sub2apiExpiresAt, imageBridgeStrategy: elements.sub2apiImageBridgeStrategy,
+      longLived: document.getElementById('sub2api-long-lived'), expiresAt: elements.sub2apiExpiresAt, imageBridgeStrategy: elements.sub2apiImageBridgeStrategy,
       wsMode: elements.sub2apiWsMode, autoPauseOnExpired: elements.sub2apiAutoPauseOnExpired,
       models: elements.sub2apiModels,
     };
@@ -3542,6 +3711,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
       priority: Number(fields.priority.value || 1), loadFactor: Number(fields.loadFactor.value || 1000),
       fingerprintMode: fields.fingerprintMode.value || 'session',
       expiresAt: parseSub2apiDateTime(fields.expiresAt?.value),
+      longLived: fields.longLived.checked === true,
       imageBridgeStrategy: fields.imageBridgeStrategy?.value || 'inherit',
       wsMode: fields.wsMode?.value || 'off',
       autoPauseOnExpired: fields.autoPauseOnExpired?.checked !== false,
@@ -3560,6 +3730,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
       loadFactor: integer(settings.loadFactor, 1000, 10000),
       fingerprintMode: ['off', 'device', 'session', 'full'].includes(settings.fingerprintMode) ? settings.fingerprintMode : 'session',
       expiresAt: Number.isFinite(Number(settings.expiresAt)) && Number(settings.expiresAt) > 0 ? Math.trunc(Number(settings.expiresAt)) : null,
+      longLived: settings.longLived === true,
       imageBridgeStrategy: ['inherit', 'enabled', 'disabled', 'strip'].includes(settings.imageBridgeStrategy) ? settings.imageBridgeStrategy : 'inherit',
       wsMode: ['off', 'ctx_pool', 'passthrough', 'http_bridge'].includes(settings.wsMode) ? settings.wsMode : 'off',
       autoPauseOnExpired: settings.autoPauseOnExpired !== false,
@@ -3579,6 +3750,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
         else field.value = key === 'models' ? parameters.models.join(source === 'login' ? '\n' : ', ') : String(parameters[key]);
       }
       syncSchedulingControls(source);
+      sub2apiAccountConfigFields(source).expiresAt.disabled = parameters.longLived;
     }
   }
 
@@ -3718,7 +3890,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
       requireCurrentWorkspace(isCurrent);
       state.loginSub2Loaded = true;
       setStatus(elements.loginSub2Status, hasConnection ? `配置已加密保存在此浏览器 · ${settings.groupIds.length} 个推送分组。` : '账号参数已加密保存；配置地址、密钥和分组后可启用推送。', 'ok');
-
+      if (elements.sub2PushDialog.open) elements.sub2PushDialog.close();
     } finally {
       if (isCurrent()) elements.saveLoginSub2Config.disabled = false;
     }
@@ -4738,6 +4910,10 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
   elements.savedAccountsSearch?.addEventListener('input', renderSavedAccounts);
   elements.savedAccountsFilter?.addEventListener('change', renderSavedAccounts);
   elements.savedAccountsBody?.addEventListener('click', event => {
+    const reauth = event.target.closest('[data-saved-reauth]');
+    if (reauth) { openSavedReauth(reauth.dataset.savedReauth); return; }
+    const pushButton = event.target.closest('[data-saved-push-account]');
+    if (pushButton) { void pushSavedAccount(pushButton.dataset.savedPushAccount); return; }
     const deleteButton = event.target.closest('[data-saved-delete-account]');
     if (deleteButton) {
       void deleteSavedAccount(deleteButton.dataset.savedDeleteAccount);
@@ -4805,6 +4981,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
   elements.pushTarget?.addEventListener('change', () => {
     requireMonitorPushConfig();
     updatePushControls();
+    renderSavedAccounts();
     persistBrowserWorkspace();
     scheduleSessionMonitor();
   });
@@ -4872,6 +5049,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
       requireCurrentWorkspace(isCurrent);
       elements.cpaBaseUrl.value = settings.baseUrl;
       setStatus(elements.cpaConfigStatus, 'CPA 配置已加密保存在此浏览器。', 'ok');
+      if (elements.cpaPushDialog.open) elements.cpaPushDialog.close();
     } catch (error) { if (isCurrent()) setStatus(elements.cpaConfigStatus, error.message, 'error'); }
   });
   document.querySelector('#check-cpa-config')?.addEventListener('click', async () => {
@@ -5050,6 +5228,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
       node, value: node.value, checked: node.checked, disabled: node.disabled, type: node.type,
     }));
     const blockWorkspaceTasks = (release = false) => {
+      savedReauthController?.abort();
       sharedHealth.clear();
       freshHealth.clear();
       knownHealthPlans.clear();
@@ -5166,14 +5345,16 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
       disableWorkspaceControls();
     });
     window.addEventListener('pagehide', () => {
+      savedReauthController?.abort();
+      clearTimeout(historyExpiryTimer);
       monitorPaused = true;
       clearTimeout(monitorTimer);
       monitorController?.abort();
       persistBrowserWorkspace(true);
     });
-    window.addEventListener('pageshow', () => { monitorPaused = false; scheduleSessionMonitor(); });
+    window.addEventListener('pageshow', () => { monitorPaused = false; scheduleHistoryExpiry(); scheduleSessionMonitor(); });
     window.addEventListener('online', scheduleSessionMonitor);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleSessionMonitor(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { scheduleHistoryExpiry(); scheduleSessionMonitor(); } });
     document.addEventListener('input', persistBrowserWorkspace);
     document.addEventListener('change', persistBrowserWorkspace);
     const clearWorkspace = async (loginOnly) => {
@@ -5212,6 +5393,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
   updateOutput();
   browserStorageReady = browserStorageAvailable;
   if (typeof window !== 'undefined' && window.browserWorkspace) {
+    await cleanExpiredHistory();
     document.addEventListener('input', scheduleSessionMonitor);
     document.addEventListener('change', scheduleSessionMonitor);
     // Saving credentials/configuration may finish after its DOM event has fired.

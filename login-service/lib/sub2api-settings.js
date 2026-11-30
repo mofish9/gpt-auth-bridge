@@ -68,6 +68,7 @@ export function normalizeSub2ApiSettings(value = {}, defaults = {}) {
       : 'session',
     models: requestedModels.length ? requestedModels : [...SUB2API_DEFAULT_MODELS],
     expiresAt: normalizeExpiresAt(merged.expiresAt ?? merged.expires_at),
+    longLived: normalizeBoolean(merged.longLived, false),
     autoPauseOnExpired: normalizeBoolean(merged.autoPauseOnExpired ?? merged.auto_pause_on_expired, true),
     imageBridgeStrategy: SUB2API_IMAGE_BRIDGE_STRATEGIES.includes(String(merged.imageBridgeStrategy || merged.image_bridge_strategy || '').trim())
       ? String(merged.imageBridgeStrategy || merged.image_bridge_strategy).trim()
@@ -112,7 +113,7 @@ export function sub2ApiAccountDefaults(value = {}) {
     rateMultiplier: settings.rateMultiplier,
     fingerprintMode: settings.fingerprintMode,
     models: settings.models,
-    expiresAt: settings.expiresAt,
+    expiresAt: settings.longLived ? null : settings.expiresAt,
     autoPauseOnExpired: settings.autoPauseOnExpired,
     imageBridgeStrategy: settings.imageBridgeStrategy,
     wsMode: settings.wsMode,

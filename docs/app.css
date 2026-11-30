@@ -1258,6 +1258,8 @@ label:has(#login-push-sub2-only) { display: none !important; }
 }
 
 .saved-accounts-panel {
+  container: saved-accounts / inline-size;
+  min-width: 0;
   margin-top: 22px;
   padding: 18px;
   border: 1px solid var(--line);
@@ -1272,33 +1274,55 @@ label:has(#login-push-sub2-only) { display: none !important; }
 .saved-accounts-toolbar label { display: grid; gap: 5px; min-width: 150px; color: var(--muted); font-size: .75rem; }
 .saved-accounts-toolbar .saved-accounts-search { flex: 1 1 260px; }
 .saved-accounts-toolbar input, .saved-accounts-toolbar select { width: 100%; min-height: 34px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-soft); color: var(--text); font: inherit; }
-.saved-accounts-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 7px; }
-.saved-accounts-table { width: 100%; min-width: 930px; table-layout: auto; border-collapse: collapse; font-size: .78rem; }
-.saved-accounts-table th:first-child, .saved-accounts-table td:first-child { width: 280px; min-width: 280px; }
-.saved-accounts-table th:nth-child(7), .saved-accounts-table td:nth-child(7) { min-width: 280px; }
-.saved-accounts-table .saved-account-time { min-width: 170px; white-space: nowrap; }
-.saved-accounts-table th, .saved-accounts-table td { padding: 9px 10px; border-bottom: 1px solid var(--line); text-align: center; vertical-align: middle; }
-.saved-accounts-table th:first-child, .saved-accounts-table td:first-child { text-align: left; }
+.saved-accounts-table-wrap { border: 1px solid var(--line); border-radius: 7px; }
+.saved-accounts-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: .78rem; }
+.saved-accounts-table th:first-child { width: 27%; text-align: left; }
+.saved-accounts-table th:last-child { width: 16%; }
+.saved-accounts-table th, .saved-accounts-table td { padding: 9px 6px; border-bottom: 1px solid var(--line); text-align: center; vertical-align: middle; overflow-wrap: anywhere; }
+.saved-accounts-table .saved-account-owner { text-align: left; }
 .saved-accounts-table th { color: var(--muted); font-weight: 600; background: var(--surface-soft); white-space: nowrap; }
 .saved-accounts-table tbody tr:last-child td { border-bottom: 0; }
 .saved-accounts-table .empty { padding: 24px 10px; color: var(--muted); text-align: center; }
-.saved-account-revivals summary { cursor: pointer; color: var(--text); white-space: nowrap; }
-.saved-account-revivals ul { margin: 7px 0 0; padding-left: 18px; color: var(--muted); white-space: nowrap; }
+.saved-account-stack { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.saved-account-stack > * { max-width: 100%; min-width: 0; }
+.saved-account-stack summary { cursor: pointer; color: var(--accent); }
+.saved-account-secondary, .saved-account-dates dt { color: var(--muted); }
+.saved-account-dates { margin: 6px 0 0; }
+.saved-account-dates dd { margin: 0 0 4px; font-variant-numeric: tabular-nums; }
+.saved-account-revivals ul { margin: 7px 0 0; padding-left: 16px; color: var(--muted); text-align: left; }
 .saved-account-revivals li + li { margin-top: 4px; }
-.saved-account-email { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.saved-account-copy { display: inline-flex; align-items: center; max-width: 280px; min-height: 24px; padding: 2px 7px; overflow: hidden; border: 0; border-radius: 5px; background: var(--surface-soft); color: var(--text); font: inherit; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.saved-account-copy { display: inline-block; max-width: 100%; min-height: 24px; padding: 2px 7px; border: 0; border-radius: 5px; background: var(--surface-soft); color: var(--text); font: inherit; overflow-wrap: anywhere; cursor: pointer; }
 .saved-account-copy:hover { background: var(--line); }
+.saved-account-actions { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; }
+.saved-account-actions button { white-space: nowrap; }
+.saved-account-actions button:disabled { opacity: .5; cursor: not-allowed; }
 .saved-account-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .saved-account-delete { min-height: 24px; padding: 3px 8px; border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--line)); border-radius: 5px; background: transparent; color: var(--danger); font: inherit; white-space: nowrap; cursor: pointer; }
 .saved-account-delete:hover { background: color-mix(in srgb, var(--danger) 10%, var(--surface)); }
 .saved-account-delete:focus-visible { outline: 2px solid var(--danger); outline-offset: 1px; }
-.saved-account-email-copy { width: 100%; }
+.saved-account-email-copy { display: block; text-align: left; font-weight: 600; }
 .saved-account-input-copy { margin-top: 4px; }
-.saved-account-badge { display: inline-flex; align-items: center; min-height: 22px; padding: 2px 7px; border-radius: 999px; background: var(--surface-soft); color: var(--muted); white-space: nowrap; }
+.saved-account-badge { display: inline-block; max-width: 100%; min-height: 22px; padding: 2px 7px; border-radius: 8px; background: var(--surface-soft); color: var(--muted); }
 .saved-account-badge.is-ok { background: color-mix(in srgb, var(--success) 12%, var(--surface)); color: var(--success); }
 .saved-account-badge.is-warn { background: color-mix(in srgb, var(--warning) 14%, var(--surface)); color: var(--warning); }
 .saved-account-badge.is-error { background: color-mix(in srgb, var(--danger) 12%, var(--surface)); color: var(--danger); }
 .saved-accounts-status { margin-top: 10px; color: var(--muted); font-size: .72rem; }
+@container saved-accounts (max-width: 750px) {
+  .saved-accounts-table-wrap { border: 0; }
+  .saved-accounts-table, .saved-accounts-table tbody { display: block; }
+  .saved-accounts-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .saved-accounts-table tbody tr { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 7px; }
+  .saved-accounts-table tbody tr:last-child { margin-bottom: 0; }
+  .saved-accounts-table td { min-width: 0; padding: 0; border: 0; text-align: left; }
+  .saved-accounts-table td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 4px; color: var(--muted); font-size: .73rem; }
+  .saved-account-owner, .saved-account-operations, .saved-accounts-table .empty { grid-column: 1 / -1; }
+  .saved-account-stack { align-items: flex-start; }
+  .saved-account-actions { justify-content: flex-start; gap: 8px; }
+  .saved-account-actions button { min-height: 30px; }
+}
+@container saved-accounts (max-width: 500px) {
+  .saved-accounts-table tbody tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 720px) {
   .saved-accounts-panel { padding: 14px; }
   .saved-accounts-toolbar { align-items: stretch; flex-direction: column; }

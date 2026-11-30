@@ -115,6 +115,8 @@ def main():
             expect(page.locator('#login-sub2-status')).to_contain_text('已加密保存')
             expect(page.locator('#login-sub2-overload-minutes')).to_have_value('10')
             expect(page.locator('#sub2api-overload-enabled')).not_to_be_checked()
+            expect(dialog).not_to_be_visible()
+            page.locator('#open-sub2-push-config').click()
             overload.check()
             page.locator('#login-sub2-overload-minutes').fill('17')
             page.locator('#login-sub2-temp-overload-minutes').fill('0')
@@ -125,6 +127,7 @@ def main():
             expect(page.locator('#login-sub2-status')).to_contain_text('已加密保存')
             expect(page.locator('#login-sub2-temp-overload-minutes')).to_have_value('10')
             expect(page.locator('#login-sub2-temp-overload-minutes')).to_be_disabled()
+            page.locator('#open-sub2-push-config').click()
             page.locator('#login-sub2-temp-overload-enabled').check()
             page.locator('#login-sub2-temp-overload-minutes').fill('3')
             page.locator('#login-sub2-temp-overload-scope').select_option('account')
@@ -139,6 +142,7 @@ def main():
             expect(page.locator('#login-sub2-status')).to_contain_text('已加密保存')
             exported = lambda: json.loads(page.locator('#output').input_value())['accounts'][0]['credentials']
             assert [rule['error_code'] for rule in exported()['temp_unschedulable_rules']] == [429]
+            page.locator('#open-sub2-push-config').click()
             page.locator('#login-sub2-temp-overload-enabled').check()
             page.locator('#login-sub2-temp-overload-minutes').fill('')
             page.locator('#login-sub2-temp-rate-limit-minutes').fill('0')
@@ -149,6 +153,7 @@ def main():
             expect(page.locator('#login-sub2-status')).to_contain_text('已加密保存')
             expect(page.locator('#login-sub2-temp-overload-minutes')).to_have_value('3')
             expect(page.locator('#login-sub2-temp-rate-limit-minutes')).to_have_value('5')
+            page.locator('#open-sub2-push-config').click()
             temp.check()
             expect(page.locator('#login-sub2-temp-overload-minutes')).to_have_value('3')
             expect(page.locator('#login-sub2-temp-overload-scope')).to_have_value('account')
@@ -162,7 +167,7 @@ def main():
                 ]}
             assert all(exported()[key] == value for key, value in expected.items())
             assert exported()['refresh_token'] == 'fixture-refresh'
-            page.get_by_role('button', name='关闭 Sub2API 配置', exact=True).click()
+            expect(dialog).not_to_be_visible()
             page.reload()
             expect(page.locator('#session-input')).not_to_be_empty()
             assert all(exported()[key] == value for key, value in expected.items())

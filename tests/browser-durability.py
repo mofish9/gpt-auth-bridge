@@ -60,7 +60,7 @@ def check_recovery_and_reconcile(browser):
         page.locator('#cpa-management-key').fill('fixture-key')
         page.locator('#save-cpa-config').click()
         expect(page.locator('#cpa-config-status')).to_contain_text('已加密保存')
-        page.get_by_role('button', name='关闭 CPA 配置', exact=True).click()
+        expect(page.locator('#cpa-push-dialog')).not_to_be_visible()
         page.locator('input[name="push-target"][value="cpa"]').check()
         page.locator('#session-input').fill(json.dumps(SESSION))
         expect(page.locator('#push-converted')).to_be_enabled()

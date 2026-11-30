@@ -383,5 +383,5 @@ export function initializeModelEvaluation({ request, getEligibility, getHeaders,
     }
   });
   refresh();
-  return { reset, refresh };
+  return { reset, refresh, isRunning: () => Boolean(controller) || loggingOut || importing || copying };
 }
