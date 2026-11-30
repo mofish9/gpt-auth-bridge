@@ -42,7 +42,7 @@ export function createCoreMethods({
             direct: this.directEgress,
             headers: this.browserHeaders({ accept: 'text/html,application/xhtml+xml,*/*' }),
           });
-          this.log(`代理连通性检测通过：HTTP ${result.status}，耗时 ${result.latencyMs}ms，开始正式流程`);
+          this.log(`代理连通性检测通过：HTTP ${result.status}，耗时 ${result.latencyMs}ms${result.retried ? '（同一出口复测 1 次）' : ''}，开始正式流程`);
           return result;
         } catch (error) {
           this.log(error.message || String(error), 'error');

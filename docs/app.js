@@ -5,6 +5,7 @@ import { evaluationAccountOwner } from './evaluation-accounts.js';
 import { SCHEDULING_FIELDS, normalizeSchedulingSettings, applySchedulingCredentials, pickSchedulingCredentials } from './sub2api-scheduling.js';
 import { projectLoginAccounts, sharedAccountKey, healthCredentialKey, mergeSharedAccounts, loginCredentialLines } from './account-workspace.js';
 import { validationFailureHint, validationFailureFields, validationFailureLabel } from './validation-failure.js';
+import { describeCurlFailure } from './curl-failure.js';
 import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent } from './operation-contract.js';
 
 (async () => {
@@ -2740,11 +2741,14 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
       if (full) elements.loginProgressList.append(node.article);
       const stages = loginStagesForMode(record.workspaceMode);
       const stage = stages[Math.min(record.stage, stages.length - 1)];
-      const label = record.status === "waiting" ? "等待开始" : (record.status === "success" ? "已完成" : (record.status === "error" ? (validationFailureLabel(record) || `${stage}失败`) : stage));
+      const validationLabel = record.status === 'error' ? validationFailureLabel(record) : '';
+      const networkFailure = record.status === 'error' && !validationLabel ? describeCurlFailure(record.error) : null;
+      const label = record.status === "waiting" ? "等待开始" : (record.status === "success" ? "已完成" : (record.status === "error" ? (validationLabel || networkFailure?.label || `${stage}失败`) : stage));
       const progress = record.status === "success" ? 100 : Math.max(5, Math.min(100, Math.round(((record.stage + 1) / stages.length) * 100)));
-      const log = record.logs.length
+      const events = record.logs.length
         ? record.logs.map((item) => `[${item.time}] ${item.level === "error" ? "失败 · " : (/^warn/.test(item.level) ? "注意 · " : "")}${item.message}`).join("\n")
         : "等待执行...";
+      const log = networkFailure ? `${networkFailure.hint}\n${events}` : events;
       node.article.className = `login-account-progress is-${record.status}`;
       node.email.textContent = record.email;
       node.email.title = record.email;

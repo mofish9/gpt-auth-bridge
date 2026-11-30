@@ -234,6 +234,29 @@ test('real Python HTTP worker is terminated on cancellation and the next local r
   }
 });
 
+test('real HTTP timeouts distinguish no first byte from a stalled response without replaying requests', async () => {
+  const paths = [];
+  const server = createServer((req, res) => {
+    paths.push(req.url);
+    if (req.url === '/partial') { res.writeHead(200, { 'Content-Length': 100 }); res.write('start'); }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const pool = new CurlCffiWorkerPool(1);
+  const transport = createCurlCffiFetch('', { direct: true, pool });
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    await assert.rejects(transport(`${base}/silent`, { method: 'POST', timeout: 1 }), /连接已就绪，尚未收到首字节.*curl: \(28\)/);
+    await assert.rejects(transport(`${base}/partial`, { timeout: 1 }), /已收到首字节，传输未完成.*curl: \(28\)/);
+    assert.deepEqual(paths, ['/silent', '/partial']);
+  } finally {
+    await transport.dispose();
+    await pool.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
 test('cancellation during proxy setup leaves no HTTP lease and closes a late tunnel', async () => {
   const route = deferred();
   const closed = deferred();

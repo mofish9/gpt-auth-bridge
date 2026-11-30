@@ -70,6 +70,10 @@ def check_incremental_progress(browser, url):
                 validationFailure: {code: 'VALIDATION_TIMEOUT', stage: 'browser_navigation', reason: 'SDK_NOT_READY'}});
             sendProgress('account_log', {email: 'fixture-153@example.com', msg: '提交账号密码'});
             sendProgress('account_done', {email: 'fixture-153@example.com', ok: false, error: '密码不正确'});
+            sendProgress('account_log', {email: 'fixture-154@example.com', msg: '提交账号密码'});
+            sendProgress('account_done', {email: 'fixture-154@example.com', ok: false,
+                error: 'Failed to perform, curl: (35) BoringSSL SSL_connect: Connection closed abruptly (SSL_ERROR_SYSCALL)'});
+            sendProgress('account_done', {email: 'fixture-155@example.com', ok: false, error: 'curl: (28) Operation timed out'});
             sendProgress('account_done', {email: 'fixture-150@example.com', ok: true, businessSuccess: 0,
                 timings: {total: {durationMs: 2500, calls: 1}}});
             sendProgress('summary', {ok: true, success: 1, failed: 0, results: [], accounts: []});
@@ -84,6 +88,11 @@ def check_incremental_progress(browser, url):
         page.wait_for_function("async () => (await browserWorkspace.read())?.state?.loginProgress?.[150]?.[1]?.timings?.total?.durationMs === 2500")
         page.reload()
         expect(page.locator('.login-account-progress')).to_have_count(200)
+        network_row = page.locator('.login-account-progress').nth(154)
+        expect(network_row.locator('.login-account-stage')).to_have_text('TLS 握手中断')
+        expect(network_row.locator('.login-account-log')).to_contain_text('未收到这次请求的 HTTP 响应')
+        expect(network_row.locator('.login-account-log')).to_contain_text('curl: (35)')
+        expect(page.locator('.login-account-progress').nth(155).locator('.login-account-stage')).to_have_text('网络请求超时')
         expect(page.locator('.login-account-progress').nth(151).locator('.login-account-stage')).to_have_text('辅助验证失败')
         expect(page.locator('.login-account-progress').nth(151).locator('.login-account-log')).to_contain_text('HTTP 503')
         expect(page.locator('.login-account-progress').nth(152).locator('.login-account-stage')).to_have_text('辅助验证超时')

@@ -9,7 +9,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from curl_cffi import requests, CurlOpt
+from curl_cffi import requests, CurlOpt, CurlInfo, CurlECode
 from urllib.parse import urlsplit
 import os
 
@@ -24,7 +24,23 @@ def create_session():
     if family not in ("", "4", "6"):
         raise ValueError("CURL_CFFI_IP_FAMILY must be empty, 4 or 6")
     options = {CurlOpt.IPRESOLVE: {"4": 1, "6": 2}[family]} if family else {}
-    return requests.Session(impersonate="chrome", curl_options=options)
+    return requests.Session(impersonate="chrome", curl_options=options, curl_infos=[
+        CurlInfo.CONNECT_TIME_T, CurlInfo.PRETRANSFER_TIME_T, CurlInfo.STARTTRANSFER_TIME_T,
+    ])
+
+
+def timeout_detail(error):
+    response = getattr(error, "response", None)
+    if getattr(error, "code", None) != CurlECode.OPERATION_TIMEDOUT or response is None or response.redirect_count:
+        return ""
+    timings = response.infos
+    if timings.get(CurlInfo.STARTTRANSFER_TIME_T, 0) > 0:
+        return "已收到首字节，传输未完成"
+    if timings.get(CurlInfo.PRETRANSFER_TIME_T, 0) > 0:
+        return "连接已就绪，尚未收到首字节"
+    if timings.get(CurlInfo.CONNECT_TIME_T, 0) > 0:
+        return "TCP 已连接，尚未就绪（可能在代理隧道或 TLS 握手）"
+    return "尚未确认连接就绪（可能在域名解析或建立连接）"
 
 
 def emit(value: dict) -> None:
@@ -87,7 +103,8 @@ def main() -> None:
                 "body": base64.b64encode(response.content).decode("ascii"),
             })
         except Exception as error:
-            emit({"id": request_id, "error": str(error)})
+            detail = timeout_detail(error)
+            emit({"id": request_id, "error": f"{detail}；{error}" if detail else str(error)})
         finally:
             # Do not retain the previous request/response while the idle worker
             # waits for its next input (reset also drops session cookies).

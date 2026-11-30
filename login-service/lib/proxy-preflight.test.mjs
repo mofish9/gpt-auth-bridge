@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { preflightProxyEgress } from './proxy-preflight.js';
+import { describeCurlFailure } from '../../docs/curl-failure.js';
 
 function fixture(transport) {
   const calls = [];
@@ -48,10 +49,12 @@ test('preflight follows OAuth with isolated cookies through the exact selected s
   assert.equal(f.disposed(), 1);
 });
 
-test('TLS errors and blocked OAuth pages fail explicitly and always release the probe', async () => {
-  for (const failure of ['tls', '403', '407']) {
+test('only an interrupted handshake gets one same-route retry; HTTP and permanent TLS errors do not', async () => {
+  for (const failure of ['tls', 'cert', 'protocol', '403', '407', '429']) {
     const f = fixture(() => {
       if (failure === 'tls') throw new Error('curl: (35) BoringSSL SSL_connect: Connection closed abruptly');
+      if (failure === 'cert') throw new Error('curl: (60) SSL certificate problem');
+      if (failure === 'protocol') throw new Error('curl: (35) wrong version number');
       return new Response('blocked', { status: Number(failure) });
     });
     await assert.rejects(preflightProxyEgress('http://user:password@proxy.example:3000', { createFetch: f.createFetch }), error => {
@@ -59,12 +62,65 @@ test('TLS errors and blocked OAuth pages fail explicitly and always release the 
       assert.equal(error.proxyEgress, true);
       assert.match(error.message, /未开始账号登录/);
       assert.doesNotMatch(error.message, /user:password/);
-      assert.equal(error.status, failure === 'tls' ? 0 : Number(failure));
+      assert.equal(error.message.includes('复测 1 次'), failure === 'tls');
+      assert.equal(error.status, Number(failure) || 0);
       return true;
     });
-    assert.equal(f.calls.length, 2);
+    assert.equal(f.calls.length, failure === 'tls' ? 3 : 2);
     assert.equal(f.disposed(), 1);
   }
+});
+
+test('a full first-GET timeout leaves time for a retry and login-page redirect within the same deadline', async () => {
+  let attempts = 0;
+  const f = fixture(async (url, init) => {
+    if (++attempts === 1) {
+      assert.ok(init.timeout >= 1 && init.timeout <= 1.5);
+      await new Promise(resolve => setTimeout(resolve, init.timeout * 1000));
+      throw new Error('curl: (28) Operation timed out');
+    }
+    return new URL(url).pathname === '/oauth/authorize'
+      ? new Response(null, { status: 302, headers: { location: '/log-in' } }) : new Response('login');
+  });
+  const result = await preflightProxyEgress('', { createFetch: f.createFetch, timeoutMs: 3000 });
+  assert.equal(result.status, 200);
+  assert.equal(result.retried, true);
+  const [route, first, second, landing] = f.calls;
+  assert.deepEqual(route, { proxy: '', options: { direct: true } });
+  assert.equal(second.url, first.url);
+  assert.equal(second.init.signal, first.init.signal);
+  assert.ok(second.init.timeout >= 1 && second.init.timeout < 2);
+  assert.equal(new URL(landing.url).pathname, '/log-in');
+  assert.equal(f.disposed(), 1);
+});
+
+test('preflight never replays redirect hops, credential-bearing requests, or a probe with insufficient time', async () => {
+  for (const mode of ['redirect', 'cookie', 'authorization', 'short-budget']) {
+    const f = fixture(url => {
+      if (mode === 'redirect' && new URL(url).pathname === '/oauth/authorize') {
+        return new Response(null, { status: 302, headers: { location: '/log-in' } });
+      }
+      throw new Error('curl: (35) SSL_connect: Connection closed abruptly');
+    });
+    await assert.rejects(preflightProxyEgress('', { createFetch: f.createFetch,
+      timeoutMs: mode === 'short-budget' ? 1000 : 15000,
+      headers: ['cookie', 'authorization'].includes(mode) ? { [mode]: 'fixture' } : {},
+    }), { code: 'PROXY_PREFLIGHT_FAILED' });
+    assert.equal(f.calls.length, mode === 'redirect' ? 3 : 2);
+    assert.equal(f.disposed(), 1);
+  }
+});
+
+test('cancelling during backoff releases the transport without another request', async () => {
+  const controller = new AbortController();
+  const reason = new Error('probe cancelled');
+  const f = fixture(() => {
+    setImmediate(() => controller.abort(reason));
+    throw new Error('curl: (35) SSL_connect: Connection closed abruptly');
+  });
+  await assert.rejects(preflightProxyEgress('', { createFetch: f.createFetch, signal: controller.signal }), error => error === reason);
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.disposed(), 1);
 });
 
 test('an unrelated successful page or redirect cannot count as OAuth connectivity', async () => {
@@ -84,7 +140,8 @@ test('preflight bounds the whole redirect chain and supports request cancellatio
     const controller = new AbortController();
     const reason = new Error('request disconnected');
     let timer;
-    const f = fixture((_url, { signal }) => new Promise((_resolve, reject) => {
+    const f = fixture((url, { signal }) => new URL(url).pathname === '/oauth/authorize'
+      ? new Response(null, { status: 302, headers: { location: '/log-in' } }) : new Promise((_resolve, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       timer = setTimeout(() => { if (cancel) controller.abort(reason); }, cancel ? 10 : 1500);
     }));
@@ -95,7 +152,8 @@ test('preflight bounds the whole redirect chain and supports request cancellatio
         if (cancel) assert.equal(error, reason);
         else {
           assert.equal(error.code, 'PROXY_PREFLIGHT_FAILED');
-          assert.match(error.message, /超过 1 秒/);
+          assert.match(error.message, /第 1 次跳转：超过 1 秒/);
+          assert.equal(describeCurlFailure(error.message).label, '连通性预检超时');
         }
         return true;
       });

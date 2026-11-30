@@ -30,6 +30,7 @@ const STATIC_FILES = Object.freeze({
   "/vendor/markdown-it.min.js": "../node_modules/markdown-it/dist/markdown-it.min.js",
   "/login-account-format.js": "login-account-format.js",
   "/validation-failure.js": "validation-failure.js",
+  "/curl-failure.js": "curl-failure.js",
   "/sub2api-scheduling.js": "sub2api-scheduling.js",
   "/app.css": "app.css",
 });
