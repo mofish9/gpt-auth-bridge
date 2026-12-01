@@ -368,6 +368,7 @@
               <div class="push-config-actions">
                 <button class="button button-secondary" id="open-sub2-push-config" type="button">Sub2API 配置</button>
                 <button class="button button-secondary" id="open-cpa-push-config" type="button">CPA 配置</button>
+                <button class="button button-secondary" id="open-pool-scheduler" type="button">定制调度</button>
               </div>
               <span class="sr-only" id="push-hint">配置加密保存在当前浏览器。</span>
             </div>
@@ -681,6 +682,27 @@
       <div class="push-dialog-heading"><h3 id="device-details-title">在线设备</h3><button type="button" class="button button-secondary" data-close-dialog="device-details-dialog">关闭</button></div>
       <p>当前登录会话，不代表实时联网状态。点击设备查看详情；时间按本机时区显示。</p>
       <div id="device-details-list"></div>
+    </dialog>
+    <dialog class="push-config pool-dialog" id="pool-scheduler-dialog" aria-labelledby="pool-title">
+      <div class="push-dialog-heading"><div><h3 id="pool-title">OAuth 定制调度</h3><p id="pool-summary">定制调度：尚未读取</p></div><button type="button" class="button button-secondary" id="pool-close">关闭</button></div>
+      <div class="push-config-body">
+        <p>优先使用快到期的 OAuth 账号；低健康转入福利组，额度接近耗尽时启用第二账号。仅管理非停用账号，名称含“图”的账号不参与管理；错误、暂停或冷却状态不会被自动解除。</p>
+        <p class="pool-note">使用已保存的 Sub2API 连接。保存后，管理连接与调度状态会加密保存在此 Bridge 服务端；关闭页面仍会执行。停止服务期间无法恢复远端临时并发，重启后优先恢复。清空浏览器数据不会关闭调度，请先在这里关闭。</p>
+        <p class="pool-note">管理密钥轮换后，先在 Sub2API 推送配置保存新密钥，再点击下方按钮。仅验证同一服务地址，验证成功后关闭调度，并使用新密钥处理待恢复并发。</p>
+        <button type="button" class="button button-secondary" id="pool-connection">验证并更新管理密钥</button>
+        <div id="pool-config">
+          <div class="pool-grid"><label>稳定组<select data-private id="pool-stable"><option value="">请读取分组</option></select></label><label>福利组<select data-private id="pool-welfare"><option value="">请读取分组</option></select></label><label>API 兜底账号<select data-private id="pool-fallback"><option value="">请先选择稳定组</option></select></label></div>
+          <button type="button" class="button button-secondary" id="pool-discover">读取分组与兜底账号</button>
+          <div class="pool-grid" id="pool-fields"></div>
+          <label class="pool-toggle"><input data-private id="pool-drain" type="checkbox" checked>API 并发持续偏高时，限时降低并发引导回流</label>
+        </div>
+        <p class="pool-note">主力优先级为 1，最多两个。无到期时间排在最后；无效或过期的健康度、用量不触发降级。修改优先级会影响账号的全部所属分组。回流须确认远端高级调度和粘性加权已开启，并取得有效的 5h/7d 额度与暂停配置；不会自动更改远端调度模式。恢复正常并发后继续观察，反弹或无法确认效果时暂停后续压流，核对后重新保存配置可解除。回流只影响后续请求，不中断正在执行的会话，也不宣称会话绑定已迁移。</p>
+        <div class="pool-buttons"><button type="button" class="button button-secondary" id="pool-preview">只读预览</button><button type="button" class="button button-secondary" id="pool-save">保存配置</button><button type="button" class="button button-primary" id="pool-enable">开启调度</button><button type="button" class="button button-secondary" id="pool-run">立即执行一轮</button><button type="button" class="button button-secondary" id="pool-refresh">刷新状态</button></div>
+        <p id="pool-feedback" role="status" aria-live="polite"></p><p id="pool-status"></p>
+        <h4>本轮决策</h4><p id="pool-plan-summary">点击只读预览查看下一轮动作。</p><ul id="pool-actions"></ul><ul id="pool-warnings" class="pool-note"></ul>
+        <details><summary>账号快照</summary><div class="pool-table-wrap"><table><thead><tr><th>账号</th><th>优先级</th><th>健康度</th><th>7d</th><th>并发</th><th>到期</th></tr></thead><tbody id="pool-accounts"></tbody></table></div></details>
+        <details><summary>最近运行记录</summary><ul id="pool-history"></ul></details>
+      </div>
     </dialog>
     <dialog class="push-config" id="sub2-push-dialog" aria-labelledby="login-sub2-title">
       <div class="push-dialog-heading"><div><h3 id="login-sub2-title">Sub2API 推送配置</h3><p>仅加密保存在当前浏览器</p></div><button type="button" class="button button-secondary" data-close-dialog="sub2-push-dialog" aria-label="关闭 Sub2API 配置">关闭</button></div>

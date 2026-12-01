@@ -164,8 +164,8 @@ export class Sub2ApiClient {
     });
   }
 
-  async reconcileAccount(account, groupIds, { credentialsOnly = false, recoverState = false } = {}) {
-    const matches = await this.matchingAccounts(account, groupIds);
+  async reconcileAccount(account, groupIds, { credentialsOnly = false, recoverState = false, matchingGroupIds = groupIds } = {}) {
+    const matches = await this.matchingAccounts(account, matchingGroupIds);
     if (!matches.length) return { status: 'failed', retryable: true, code: 'REMOTE_NOT_FOUND', error: '已确认所选分组中不存在该账号，可以重试' };
     if (matches.length > 1) return { status: 'unknown', retryable: false, code: 'REMOTE_AMBIGUOUS', error: '目标分组存在重复账号，请先在目标服务核对' };
     const row = matches[0];
@@ -184,8 +184,8 @@ export class Sub2ApiClient {
     return { status: 'unknown', retryable: false, code: 'REMOTE_VERSION_UNCONFIRMED', error: '目标账号已存在，但无法确认是此次推送的凭据，请在目标服务核对' };
   }
 
-  async upsertAccount(account, groupIds, { recoverState = false } = {}) {
-    const matches = await this.matchingAccounts(account, groupIds);
+  async upsertAccount(account, groupIds, { recoverState = false, matchingGroupIds = groupIds } = {}) {
+    const matches = await this.matchingAccounts(account, matchingGroupIds);
     if (matches.length > 1) throw new Sub2ApiError('目标分组存在重复账号，请先合并后重试', { status: 409 });
     if (matches.length === 1) {
       const row = matches[0];

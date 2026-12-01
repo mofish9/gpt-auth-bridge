@@ -1296,6 +1296,19 @@ label:has(#login-push-sub2-only) { display: none !important; }
 .saved-account-actions { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; }
 .saved-account-actions button { white-space: nowrap; }
 .saved-account-actions button:disabled { opacity: .5; cursor: not-allowed; }
+.push-config.pool-dialog { width: min(900px, calc(100vw - 24px)); }
+.pool-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 14px 0; }
+.pool-grid label { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.pool-grid input, .pool-grid select { width: 100%; min-width: 0; box-sizing: border-box; padding: 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: var(--surface-soft); }
+.pool-toggle { display: flex; align-items: center; gap: 8px; }
+.pool-toggle input { width: auto; flex: 0 0 auto; margin: 0; }
+.pool-note { font-size: .8rem; color: var(--muted); line-height: 1.6; }
+.pool-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.pool-dialog li { overflow-wrap: anywhere; margin: 6px 0; }
+.pool-table-wrap { overflow-x: auto; }
+.pool-table-wrap table { width: 100%; font-size: .78rem; border-collapse: collapse; }
+.pool-table-wrap td, .pool-table-wrap th { padding: 6px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+@media (max-width: 520px) { .pool-grid { grid-template-columns: minmax(0, 1fr); } }
 .saved-account-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .saved-account-delete { min-height: 24px; padding: 3px 8px; border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--line)); border-radius: 5px; background: transparent; color: var(--danger); font: inherit; white-space: nowrap; cursor: pointer; }
 .saved-account-delete:hover { background: color-mix(in srgb, var(--danger) 10%, var(--surface)); }

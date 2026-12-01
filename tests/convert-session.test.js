@@ -106,6 +106,7 @@ function loadPageScript(options = {}) {
     projectLoginAccounts, sharedAccountKey, healthCredentialKey, mergeSharedAccounts, loginCredentialLines,
     // Model evaluation has its own browser integration coverage.
     initializeModelEvaluation: () => ({ reset() {}, refresh() {} }),
+    initializePoolScheduler: () => {},
     splitPasswordTotpLine,
     OPERATION_SCHEMA_VERSION,
     validatePushResults,

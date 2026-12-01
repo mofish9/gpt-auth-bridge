@@ -8,6 +8,7 @@ import { validationFailureHint, validationFailureFields, validationFailureLabel 
 import { describeCurlFailure } from './curl-failure.js';
 import { configuredExpiry, prepareSub2apiPushAccount, historyExpired } from './account-lifetime.js';
 import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent } from './operation-contract.js';
+import { initializePoolScheduler } from './pool-scheduler.js';
 
 (async () => {
   let taskConcurrency = null;
@@ -4754,6 +4755,7 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
   }
 
   const teamCheckout = initializeTeamCheckout({ request: pageFetch, isWorkspaceCurrent: workspaceTaskIsCurrent });
+  initializePoolScheduler({ getConnection: () => pushSettings('sub2api') });
   async function logoutEvaluationAccounts(accounts) {
     const isCurrent = workspaceTaskIsCurrent();
     const disabled = [...document.querySelectorAll('input, textarea, select, button')].map(node => ({ node, disabled: node.disabled }));

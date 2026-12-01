@@ -85,6 +85,8 @@ import { registerConversionRoutes } from './src/api/routes/conversion-routes.js'
 import { registerTeamCheckoutRoutes } from './src/api/routes/team-checkout-routes.js';
 import { registerSessionExportRoutes } from './src/api/routes/session-export-routes.js';
 import { registerRemotePushRoutes } from './lib/remote-push.js';
+import { PoolScheduler, registerPoolSchedulerRoutes } from './lib/pool-scheduler.js';
+import { createPoolStore } from './lib/pool-scheduler-store.js';
 import { createSqliteRuntime, bindSqliteRuntimeToApp } from './src/bootstrap/sqlite-runtime.js';
 import { createSettingsComposition } from './src/bootstrap/server-composition.js';
 import { normalizeAccountIds, selectAccounts as selectAccountCollection } from './src/services/account-selection.js';
@@ -103,7 +105,9 @@ const runtimePaths = createRuntimePaths(process.env);
 
 const app = createApp({ jsonLimit: '12mb' });
 app.use(converterMiddleware);
-registerRemotePushRoutes(app);
+const poolScheduler = new PoolScheduler({ store: createPoolStore(path.join(runtimePaths.state, 'pool-scheduler')) });
+registerRemotePushRoutes(app, { poolScheduler });
+registerPoolSchedulerRoutes(app, poolScheduler);
 app.use(browserRequestMiddleware({
   strictRoutes: true,
   settings: () => settingsComposition.repository,
@@ -1695,9 +1699,10 @@ export async function startApplication() {
     app,
     port: PORT,
     host: process.env.HOST || '127.0.0.1',
-    ready: Promise.all([runtimeReady, startHttpWorkers(), browserWorkerPool.start()]),
+    ready: Promise.all([runtimeReady, startHttpWorkers(), browserWorkerPool.start(), poolScheduler.start()]),
     beforeClose: async () => {
       shutdownState.value = true;
+      await poolScheduler.close();
       await closeHttpWorkers();
       await browserWorkerPool.close();
       await sub2ApiPushService.stop();
@@ -1705,6 +1710,7 @@ export async function startApplication() {
       try { sqliteRuntime.db.close(); } catch {}
     },
   }).catch(async error => {
+    await poolScheduler.close().catch(() => {});
     await closeHttpWorkers();
     await browserWorkerPool.close();
     try { sqliteRuntime.db.close(); } catch {}

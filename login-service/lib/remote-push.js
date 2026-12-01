@@ -120,7 +120,7 @@ export class CpaClient {
 }
 
 // These routes bypass the request-scoped SQLite repositories entirely.
-export function registerRemotePushRoutes(app, { fetchImpl = fetch } = {}) {
+export function registerRemotePushRoutes(app, { fetchImpl = fetch, poolScheduler } = {}) {
   const route = (path, handler) => app.post(`/api/push/${path}`, async (req, res) => {
     const controller = new AbortController();
     res.once('close', () => controller.abort());
@@ -185,9 +185,10 @@ export function registerRemotePushRoutes(app, { fetchImpl = fetch } = {}) {
     // request that is creating/updating one of these same accounts.
     let entered = false;
     try {
-      return await pushCoordinator.run(target, baseUrl, accounts, async () => {
+      const execute = () => pushCoordinator.run(target, baseUrl, accounts, async () => {
         entered = true;
         const client = target === 'sub2api' ? sub2Client(settings, signal) : new CpaClient(baseUrl, settings.managementKey, { fetchImpl, signal });
+        const matchingGroupIds = target === 'sub2api' && upsert === true ? poolScheduler?.matchingGroups(baseUrl, settings.groupIds) || settings.groupIds : settings.groupIds;
         let results;
         if (reconcile) {
           let files;
@@ -197,7 +198,7 @@ export function registerRemotePushRoutes(app, { fetchImpl = fetch } = {}) {
             signal.throwIfAborted();
             try {
               const result = await runAccountTask(() => target === 'sub2api'
-                ? client.reconcileAccount(pushAccounts[index], settings.groupIds, { credentialsOnly: upsert === true, recoverState: upsert === true && recoverState === true }) : client.reconcile(account, files), { signal });
+                ? client.reconcileAccount(pushAccounts[index], settings.groupIds, { credentialsOnly: upsert === true, recoverState: upsert === true && recoverState === true, matchingGroupIds }) : client.reconcile(account, files), { signal });
               results.push({ index, name: account.name || cpaFileName(account), ...result });
             } catch {
               signal.throwIfAborted();
@@ -226,7 +227,7 @@ export function registerRemotePushRoutes(app, { fetchImpl = fetch } = {}) {
               try {
                 const value = await runAccountTask(() => {
                   started = true;
-                  return target === 'sub2api' ? client.upsertAccount(pushAccounts[index], settings.groupIds, { recoverState: recoverState === true }) : client.upload(account);
+                  return target === 'sub2api' ? client.upsertAccount(pushAccounts[index], settings.groupIds, { recoverState: recoverState === true, matchingGroupIds }) : client.upload(account);
                 }, { signal });
                 results[index] = target === 'sub2api' ? { ...sub2PushResults({ results: [value] }, [account])[0], index }
                   : { index, name: value, status: 'success', retryable: false, code: 'REMOTE_CONFIRMED' };
@@ -239,6 +240,7 @@ export function registerRemotePushRoutes(app, { fetchImpl = fetch } = {}) {
         }
         return pushSummary(results, operationId, itemIds);
       }, { signal });
+      return await (target === 'sub2api' && poolScheduler ? poolScheduler.withTarget(baseUrl, execute) : execute());
     } catch (error) {
       signal.throwIfAborted();
       if (entered && !reconcile) throw error;
