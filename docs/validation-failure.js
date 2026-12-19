@@ -17,7 +17,7 @@ export const VALIDATION_FAILURES = Object.freeze({
 const stages = new Set(['sentinel', 'requirements', 'provider', 'browser_queue', 'browser_start',
   'browser_context', 'browser_navigation', 'browser_verify', 'browser_cleanup']);
 
-const reasons = new Set(['HTTP_ERROR', 'SDK_NOT_READY', 'NAVIGATION_TIMEOUT', 'NAVIGATION_INTERRUPTED',
+const reasons = new Set(['HTTP_ERROR', 'EDGE_CHALLENGE', 'SDK_NOT_READY', 'NAVIGATION_TIMEOUT', 'NAVIGATION_INTERRUPTED',
   'ERR_ABORTED', 'ERR_CONNECTION_RESET', 'ERR_CONNECTION_CLOSED', 'ERR_CONNECTION_TIMED_OUT',
   'ERR_TIMED_OUT', 'ERR_EMPTY_RESPONSE', 'ERR_NETWORK_CHANGED', 'ERR_NAME_NOT_RESOLVED',
   'ERR_CONNECTION_REFUSED', 'ERR_PROXY_CONNECTION_FAILED', 'ERR_TUNNEL_CONNECTION_FAILED',
@@ -26,23 +26,41 @@ const reasons = new Set(['HTTP_ERROR', 'SDK_NOT_READY', 'NAVIGATION_TIMEOUT', 'N
 
 export function validationFailureFields(input) {
   const source = input?.validationFailure || input;
-  if (!source || !Object.hasOwn(VALIDATION_FAILURES, source.code)) return {};
+  if (typeof source?.code !== 'string' || !Object.hasOwn(VALIDATION_FAILURES, source.code)) return {};
   const failure = { code: source.code, retryable: false };
   if (stages.has(source.stage)) failure.stage = source.stage;
   if (reasons.has(source.reason)) failure.reason = source.reason;
-  if (failure.reason === 'HTTP_ERROR' && Number.isInteger(source.httpStatus) && source.httpStatus >= 400 && source.httpStatus <= 599) {
+  if (['HTTP_ERROR', 'EDGE_CHALLENGE'].includes(failure.reason) && Number.isInteger(source.httpStatus) && source.httpStatus >= 400 && source.httpStatus <= 599) {
     failure.httpStatus = source.httpStatus;
   }
   if (Number.isInteger(source.attempt) && source.attempt >= 1 && source.attempt <= 2) failure.attempt = source.attempt;
   for (const key of ['causeCode', 'cleanupCode']) {
-    if (Object.hasOwn(VALIDATION_FAILURES, source[key])) failure[key] = source[key];
+    if (typeof source[key] === 'string' && Object.hasOwn(VALIDATION_FAILURES, source[key])) failure[key] = source[key];
   }
   return { validationFailure: failure };
 }
 
+function isValidationAccessBlocked(failure) {
+  return failure.code === 'BROWSER_NAVIGATION_FAILED' && (failure.reason === 'EDGE_CHALLENGE'
+    || (failure.reason === 'HTTP_ERROR' && [403, 429].includes(failure.httpStatus)));
+}
+
+// Only recognize the legacy error category. Its free text is not a trusted HTTP status.
+function isLegacyNavigationFailure(input) {
+  return typeof input?.error === 'string' && input.error.includes('OpenAI 登录触发 Turnstile，自动求解失败：验证页面加载失败');
+}
+
 export function validationFailureHint(input) {
   const failure = validationFailureFields(input).validationFailure;
-  if (!failure) return '';
+  if (!failure) return isLegacyNavigationFailure(input) ? '验证页面加载失败，未提供具体原因。请在官方页面完成人机验证' : '';
+  if (isValidationAccessBlocked(failure)) {
+    if (failure.httpStatus === 429) return '验证页面请求受到限流（HTTP 429），请稍后再试';
+    const detail = failure.httpStatus ? `HTTP ${failure.httpStatus}` : '需要人机验证';
+    return `验证页面访问受限（${detail}），请在官方页面完成验证`;
+  }
+  if (failure.code === 'BROWSER_NAVIGATION_FAILED' && !failure.httpStatus && (!failure.reason || failure.reason === 'HTTP_ERROR')) {
+    return '验证页面加载失败，未提供具体原因。请在官方页面检查是否需要人机验证';
+  }
   const detail = failure.httpStatus ? `HTTP ${failure.httpStatus}`
     : failure.reason === 'SDK_NOT_READY' ? '验证 SDK 未就绪'
       : failure.reason === 'NAVIGATION_TIMEOUT' ? '页面加载超时'
@@ -52,7 +70,9 @@ export function validationFailureHint(input) {
 
 export function validationFailureLabel(input) {
   const failure = validationFailureFields(input).validationFailure;
-  if (!failure) return '';
+  if (!failure) return isLegacyNavigationFailure(input) ? '验证页面加载失败' : '';
+  if (isValidationAccessBlocked(failure)) return failure.httpStatus === 429 ? '上游请求限流' : '上游访问受限';
+  if (failure.code === 'BROWSER_NAVIGATION_FAILED' && failure.reason === 'NAVIGATION_TIMEOUT') return '验证页面加载超时';
   if (failure.code === 'VALIDATION_TIMEOUT') return '辅助验证超时';
   if (failure.code === 'VALIDATION_CANCELLED') return '辅助验证已取消';
   return '辅助验证失败';

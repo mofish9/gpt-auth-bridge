@@ -2555,7 +2555,8 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     if (/等待.*队列调度/.test(text)) return '已加入队列，等待执行';
     if (/代理连通性检测开始/.test(text)) return '正在检测代理连通性';
     if (/代理连通性检测通过/.test(text)) return text.replace(/，开始正式流程.*$/, '');
-    if (/密码后进入 2FA\/MFA|提交\s*TOTP\s*2FA/.test(text)) return '提交 2FA 验证码';
+    if (/准备.*辅助验证/.test(text)) return text;
+    if (/提交\s*TOTP\s*2FA/.test(text)) return '提交 2FA 验证码';
     if (/选择默认工作区/.test(text)) return '授权默认工作区';
     return text.replace(/\s*\(factor=[^)]+\)/gi, '');
   }
@@ -3361,7 +3362,7 @@ import { initializePoolScheduler } from './pool-scheduler.js';
           requireCurrentWorkspace(current);
           const row = result.pipeline.results?.find(item => String(item.id) === id);
           const loginMessage = row?.ok ? '协议重登成功' : pipelineRtIds(row ? [row] : []).length ? '已取得部分 RT'
-            : `重登未完成：${row?.monitorBusy ? '该账号正在其他任务中处理，请稍后重试' : sanitizeLoginLog(row?.error || monitorStopLabels[row?.terminalReason] || '未取得 RT')}`;
+            : `重登未完成：${row?.monitorBusy ? '该账号正在其他任务中处理，请稍后重试' : validationFailureHint(row) || sanitizeLoginLog(row?.error || monitorStopLabels[row?.terminalReason] || '未取得 RT')}`;
           message = `${account.email} · ${loginMessage}${result.pushResult ? `；${elements.pushStatus.textContent}` : ''}`;
         } finally {
           monitorBusy = false;
@@ -3410,7 +3411,7 @@ import { initializePoolScheduler } from './pool-scheduler.js';
         record.error = sanitizeLoginLog(data.error || '');
         if (data.timings) updateLoginTimings(record, data.timings);
         appendLoginProgress(record, data.ok ? '协议重登完成' : data.monitorBusy ? '账号正在其他任务中处理，请稍后重试'
-          : monitorStopLabels[data.terminalReason] || record.error || '协议重登失败', { stage: data.ok ? 6 : 0, status: data.ok ? 'success' : 'error' });
+          : monitorStopLabels[data.terminalReason] || validationFailureHint(data) || record.error || '协议重登失败', { stage: data.ok ? 6 : 0, status: data.ok ? 'success' : 'error' });
       }
     };
     const pipeline = await loginIcloudStream('/api/v2/accounts/protocol-login-pipeline', {
@@ -3429,7 +3430,7 @@ import { initializePoolScheduler } from './pool-scheduler.js';
         const cached = state.browserAccounts.find(account => String(account.id) === String(row.id));
         if (cached) {
           cached.session_health = row.ok ? 'alive_refreshed' : 'relogin_failed';
-          cached.session_health_detail = sanitizeLoginLog(row.error || '');
+          cached.session_health_detail = validationFailureHint(row) || sanitizeLoginLog(row.error || '');
         }
       }
     }
@@ -4446,7 +4447,9 @@ import { initializePoolScheduler } from './pool-scheduler.js';
             appendLoginProgress(record, doneText, { stage: workspaceMode === "session" ? 4 : 6, status: "success" });
           } else {
             const hint = validationFailureHint(data);
-            appendLoginProgress(record, hint ? `${hint} [${data.validationFailure.code}]` : (data.error || "账号处理失败"), { status: "error", level: "error" });
+            const code = record?.validationFailure?.code;
+            const message = hint && code ? `${hint} [${code}]` : hint || data.error || "账号处理失败";
+            appendLoginProgress(record, message, { status: "error", level: "error" });
           }
         }
       });

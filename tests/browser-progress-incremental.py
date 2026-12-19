@@ -27,6 +27,12 @@ def check_incremental_progress(browser, url):
         page.wait_for_function('() => !!window.fixtureStream')
         expect(page.locator('.login-account-progress')).to_have_count(200)
         page.evaluate('''() => {
+            sendProgress('account_log', {email: 'fixture-149@example.com', msg: '密码后进入 2FA/MFA，准备辅助验证'});
+        }''')
+        preparing = page.locator('.login-account-progress').nth(149).locator('.login-account-log')
+        expect(preparing).to_contain_text('准备辅助验证')
+        expect(preparing).not_to_contain_text('提交 2FA 验证码')
+        page.evaluate('''() => {
             for (let i = 0; i < 40; i++) sendProgress('account_log', {
                 email: 'fixture-150@example.com', msg: 'fixture progress ' + i, phase: 'codex'
             });
@@ -74,6 +80,12 @@ def check_incremental_progress(browser, url):
             sendProgress('account_done', {email: 'fixture-154@example.com', ok: false,
                 error: 'Failed to perform, curl: (35) BoringSSL SSL_connect: Connection closed abruptly (SSL_ERROR_SYSCALL)'});
             sendProgress('account_done', {email: 'fixture-155@example.com', ok: false, error: 'curl: (28) Operation timed out'});
+            sendProgress('account_done', {email: 'fixture-156@example.com', ok: false, error: 'fixture-error',
+                validationFailure: {code: 'BROWSER_NAVIGATION_FAILED', reason: 'EDGE_CHALLENGE', httpStatus: 403}});
+            sendProgress('account_done', {email: 'fixture-157@example.com', ok: false, error: 'fixture-error',
+                validationFailure: {code: 'BROWSER_NAVIGATION_FAILED', reason: 'HTTP_ERROR', httpStatus: 429}});
+            sendProgress('account_done', {email: 'fixture-158@example.com', ok: false,
+                error: 'OpenAI 登录触发 Turnstile，自动求解失败：验证页面加载失败，HTTP 403 | fixture-only'});
             sendProgress('account_done', {email: 'fixture-150@example.com', ok: true, businessSuccess: 0,
                 timings: {total: {durationMs: 2500, calls: 1}}});
             sendProgress('summary', {ok: true, success: 1, failed: 0, results: [], accounts: []});
@@ -93,6 +105,14 @@ def check_incremental_progress(browser, url):
         expect(network_row.locator('.login-account-log')).to_contain_text('未收到这次请求的 HTTP 响应')
         expect(network_row.locator('.login-account-log')).to_contain_text('curl: (35)')
         expect(page.locator('.login-account-progress').nth(155).locator('.login-account-stage')).to_have_text('网络请求超时')
+        rows = page.locator('.login-account-progress')
+        expect(rows.nth(156).locator('.login-account-stage')).to_have_text('上游访问受限')
+        expect(rows.nth(156).locator('.login-account-log')).to_contain_text('HTTP 403')
+        expect(rows.nth(157).locator('.login-account-stage')).to_have_text('上游请求限流')
+        expect(rows.nth(157).locator('.login-account-log')).to_contain_text('HTTP 429')
+        expect(rows.nth(158).locator('.login-account-stage')).to_have_text('验证页面加载失败')
+        expect(rows.nth(158).locator('.login-account-log')).to_contain_text('未提供具体原因')
+        expect(rows.nth(158).locator('.login-account-log')).not_to_contain_text('fixture-only')
         expect(page.locator('.login-account-progress').nth(151).locator('.login-account-stage')).to_have_text('辅助验证失败')
         expect(page.locator('.login-account-progress').nth(151).locator('.login-account-log')).to_contain_text('HTTP 503')
         expect(page.locator('.login-account-progress').nth(152).locator('.login-account-stage')).to_have_text('辅助验证超时')

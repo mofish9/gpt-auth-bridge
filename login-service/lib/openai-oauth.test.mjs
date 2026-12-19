@@ -40,8 +40,25 @@ test('callback validates state and reports OAuth errors', () => {
   assert.equal(oauthStateMatches('state', 'other'), false);
   assert.throws(
     () => parseOpenAICallback('http://localhost:1455/auth/callback?error=access_denied&error_description=nope', 'state'),
-    /access_denied.*nope/,
+    { message: 'OpenAI OAuth 回调失败: access_denied' },
   );
+});
+
+test('callback errors omit untrusted values, including URL parser metadata', () => {
+  const base = 'http://localhost:1455/auth/callback?';
+  for (const [url, expected] of [
+    [base + 'error=private-value&error_description=private-note', /unknown_error/],
+    [base + 'error=access_denied&error_description=private-note', /access_denied/],
+    [base + 'code=private-code', /缺少 state/],
+    [base + 'state=private-state', /缺少 code/],
+    ['invalid-url?code=private-code', /地址无效/],
+  ]) {
+    assert.throws(() => parseOpenAICallback(url, 'expected'), error => {
+      assert.match(error.message, expected);
+      assert.doesNotMatch(error.stack + JSON.stringify(error), /private-|localhost|invalid-url/);
+      return true;
+    });
+  }
 });
 
 test('token forms match latest sub2api Codex OAuth flow', () => {
