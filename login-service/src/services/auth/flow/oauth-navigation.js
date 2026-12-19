@@ -4,13 +4,17 @@ import {
 } from '../../../../lib/openai-auth-urls.js';
 import {
   OPENAI_CODEX_REDIRECT_URI as defaultOPENAI_CODEX_REDIRECT_URI,
+  OPENAI_CODEX_ORIGINATOR as defaultOPENAI_CODEX_ORIGINATOR,
   OPENAI_CODEX_USER_AGENT as defaultOPENAI_CODEX_USER_AGENT,
   buildAuthorizationCodeTokenBody as defaultBuildAuthorizationCodeTokenBody,
+  formatSafeOAuthErrorResponse as defaultFormatSafeOAuthErrorResponse,
   parseOpenAICallback as defaultParseOpenAICallback,
+  safeOAuthEndpoint as defaultSafeOAuthEndpoint,
 } from '../../../../lib/openai-oauth.js';
 import { isAgentIdentityRecord as defaultIsAgentIdentityRecord } from '../../../../lib/openai-agent-identity.js';
 import { normalizeOpenAIAuthRecord as defaultNormalizeOpenAIAuthRecord } from '../auth-records.js';
 import { openOAuthPage as defaultOpenOAuthPage } from '../../../../lib/oauth-navigation.js';
+import { validationError, validationFailureFields } from '../../../../lib/validation-error.js';
 
 /** Request-owned operations. Configuration and repositories are supplied by the composition root. */
 export function createOAuthNavigationMethods({
@@ -18,12 +22,15 @@ export function createOAuthNavigationMethods({
   AUTH_OAUTH_TOKEN_URLS,
   CHATGPT_AUTH_CALLBACK_OPENAI_URL = defaultCHATGPT_AUTH_CALLBACK_OPENAI_URL,
   OPENAI_CODEX_REDIRECT_URI = defaultOPENAI_CODEX_REDIRECT_URI,
+  OPENAI_CODEX_ORIGINATOR = defaultOPENAI_CODEX_ORIGINATOR,
   OPENAI_CODEX_USER_AGENT = defaultOPENAI_CODEX_USER_AGENT,
   buildAuthorizationCodeTokenBody = defaultBuildAuthorizationCodeTokenBody,
+  formatSafeOAuthErrorResponse = defaultFormatSafeOAuthErrorResponse,
   isAgentIdentityRecord = defaultIsAgentIdentityRecord,
   normalizeOpenAIAuthRecord = defaultNormalizeOpenAIAuthRecord,
   openOAuthPage = defaultOpenOAuthPage,
   parseOpenAICallback = defaultParseOpenAICallback,
+  safeOAuthEndpoint = defaultSafeOAuthEndpoint,
 } = {}) {
   return {
     pathOf(url) {
@@ -36,7 +43,7 @@ export function createOAuthNavigationMethods({
 
     isAuthStartUrl(url) {
       const path = this.pathOf(url);
-      return [
+      return this.isEmailCodeChallenge({ continueUrl: url }) || [
         '/log-in',
         '/log-in/password',
         '/log-in/mfa',
@@ -70,7 +77,7 @@ export function createOAuthNavigationMethods({
     },
 
     isChatGptUrl(url) {
-      return String(url || '').includes('chatgpt.com');
+      try { return new URL(url).origin === 'https://chatgpt.com'; } catch { return false; }
     },
 
     isOAuthTransitionUrl(url) {
@@ -81,6 +88,39 @@ export function createOAuthNavigationMethods({
       } catch { return false; }
     },
 
+    async resumeVerifiedOAuth(phase) {
+      const context = this.authContinuation;
+      if (!context || context.phase !== phase || context.recoveryAttempted || !this.isOAuthTransitionUrl(context.url)) {
+        throw validationError('AUTH_CONTINUATION_FAILED');
+      }
+      context.recoveryAttempted = true;
+      const authorize = new URL(context.url);
+      // Password/MFA already ran. Preserve client, state, nonce, redirect URI
+      // and PKCE; do not force a second credential prompt on the same session.
+      authorize.searchParams.delete('prompt');
+      const callbackUrl = phase === 'chatgpt' ? CHATGPT_AUTH_CALLBACK_OPENAI_URL : OPENAI_CODEX_REDIRECT_URI;
+      this.log('账号验证后缺少授权信息，保留当前会话续接 OAuth（仅一次）', 'warn');
+      let url;
+      try {
+        ({ url } = await openOAuthPage((address, init) => {
+          if (new URL(address).origin !== AUTH_BASE_URL) throw validationError('AUTH_CONTINUATION_FAILED');
+          return this.fetch(address, init);
+        }, authorize.toString(), { callbackUrl,
+          headers: this.browserHeaders({ accept: 'text/html,application/xhtml+xml,*/*' }) }));
+      } catch (error) {
+        if (error.name === 'AbortError' || validationFailureFields(error).validationFailure) throw error;
+        throw validationError('AUTH_CONTINUATION_FAILED', {
+          ...(error.status ? { reason: 'HTTP_ERROR', httpStatus: error.status } : {}),
+        }, error);
+      }
+      const landed = new URL(url), callback = new URL(callbackUrl);
+      if (!(landed.origin === callback.origin && landed.pathname === callback.pathname)
+        && !(landed.origin === AUTH_BASE_URL && this.isConsentUrl(url))) {
+        throw validationError('AUTH_CONTINUATION_FAILED');
+      }
+      return url;
+    },
+
     async advanceAuthStep(continueURL, { phase = 'codex' } = {}) {
       let url = continueURL;
       let workspaceSessionRecoveryAttempted = false;
@@ -88,6 +128,13 @@ export function createOAuthNavigationMethods({
       const chatgptLike = phase === 'chatgpt';
       if (!this.requireStoredSession) this.assertPasswordTotpCredentials();
       for (let step = 0; step < 14; step += 1) {
+        if (!url && credentialAuthCompleted) url = await this.resumeVerifiedOAuth(phase);
+        if (credentialAuthCompleted && this.authContinuation?.recoveryAttempted
+          && (['/log-in', '/log-in/password'].includes(this.pathOf(url))
+            || this.isEmailCodeChallenge({ continueUrl: url }) || this.isMfaChallenge({ continueUrl: url }))) {
+          throw validationError('AUTH_CONTINUATION_FAILED');
+        }
+        url = (await this.preferPasswordLoginStep({ continueUrl: url })).continueUrl;
         this.assertSupportedAuthStep({ continueUrl: url });
         await this.humanPause(step === 0 ? 'think' : 'navigate');
         const path = this.pathOf(url);
@@ -126,18 +173,19 @@ export function createOAuthNavigationMethods({
           this.log('提交登录邮箱');
           await this.humanPause('type');
           let result = await this.authorizeContinue({ screenHint, referer });
+          result = await this.preferPasswordLoginStep(result);
           const pageType = String(result.pageType || '').toLowerCase();
           const nextPath = this.pathOf(result.continueUrl);
 
           if (pageType.includes('login_password') || nextPath === '/log-in/password') {
-            this.log('提交账号密码');
+            this.log('准备密码验证，先完成辅助验证');
             this.assertPasswordTotpCredentials();
             result = await this.passwordVerify();
             if (this.isMfaChallenge(result)) {
               this.mfaContinueUrl = result.continueUrl;
               this.mfaPayload = result.payload;
               this.mfaFactorId = this.extractMfaFactorId(result);
-              this.log('密码后进入 2FA/MFA，提交 TOTP');
+              this.log('密码后进入 2FA/MFA，准备辅助验证');
               result = await this.mfaValidate(result);
             }
             credentialAuthCompleted = true;
@@ -150,14 +198,14 @@ export function createOAuthNavigationMethods({
         }
 
         if (path === '/log-in/password') {
-          this.log('提交账号密码');
+          this.log('准备密码验证，先完成辅助验证');
           this.assertPasswordTotpCredentials();
           let result = await this.passwordVerify();
           if (this.isMfaChallenge(result)) {
             this.mfaContinueUrl = result.continueUrl;
             this.mfaPayload = result.payload;
             this.mfaFactorId = this.extractMfaFactorId(result);
-            this.log('密码后进入 2FA/MFA，提交 TOTP');
+            this.log('密码后进入 2FA/MFA，准备辅助验证');
             result = await this.mfaValidate(result);
           }
           credentialAuthCompleted = true;
@@ -173,7 +221,7 @@ export function createOAuthNavigationMethods({
           || path.startsWith('/two-factor')
           || path.includes('mfa')
         ) {
-          this.log('提交 TOTP 2FA 验证码');
+          this.log('准备 2FA 验证，先完成辅助验证');
           if (!this.mfaFactorId) {
             this.mfaFactorId = path.split('/').filter(Boolean).pop() || '';
             this.mfaContinueUrl = url;
@@ -191,13 +239,15 @@ export function createOAuthNavigationMethods({
         if (this.isConsentUrl(url)) {
           this.log(this.workspaceSelection.mode === 'id' ? '选择指定 Business 工作区' : '选择默认工作区');
           try {
-            url = await this.selectWorkspace(url);
+            url = await this.selectWorkspace(url, { phase });
           } catch (error) {
             const missingWorkspaceSession = ['WORKSPACE_SESSION_MISSING', 'WORKSPACE_SESSION_INVALID'].includes(error?.code);
             if (missingWorkspaceSession && credentialAuthCompleted) {
-              throw Object.assign(new Error('已完成账号验证，但授权页和 Cookie 均未返回可用工作区列表；已停止，不再重复提交密码/TOTP'), {
-                code: 'WORKSPACE_DISCOVERY_FAILED',
-              });
+              if (this.authContinuation?.phase === phase && !this.authContinuation.recoveryAttempted) {
+                url = await this.resumeVerifiedOAuth(phase);
+                continue;
+              }
+              throw validationError('WORKSPACE_DISCOVERY_FAILED');
             }
             if (!missingWorkspaceSession || !['codex', 'chatgpt'].includes(phase) || !this.isPasswordTotpAccount() || workspaceSessionRecoveryAttempted) throw error;
             workspaceSessionRecoveryAttempted = true;
@@ -254,10 +304,7 @@ export function createOAuthNavigationMethods({
         throw new Error(`Codex OAuth 仍要求手机验证，已按要求禁止新接码: ${this.pathOf(continueURL) || continueURL}`);
       }
 
-      this.log(this.forbidPhoneChallenge
-        ? '工作区授权完成，交换 code 获取 refresh_token'
-        : 'Codex 授权完成，交换 code 获取 refresh_token');
-      this.log(`继续 OAuth 跳转: ${continueURL}`);
+      this.log('等待 OAuth 回调');
       const result = await this.followOAuthRedirects(continueURL);
       if (isAgentIdentityRecord(result)) return result;
       return this.exchangeCodeForToken(result.code);
@@ -270,6 +317,10 @@ export function createOAuthNavigationMethods({
     async followOAuthRedirects(startURL) {
       let currentURL = startURL;
       for (let hop = 0; hop < 10; hop += 1) {
+        if (this.isEmailCodeChallenge({ continueUrl: currentURL })) {
+          currentURL = await this.advanceAuthStep(currentURL, { phase: 'codex' });
+          continue;
+        }
         this.assertSupportedAuthStep({ continueUrl: currentURL });
         if (this.isPhoneChallengeUrl(currentURL)) {
           if (this.forbidPhoneChallenge) throw new Error(`Codex OAuth 仍要求手机验证，已按要求禁止新接码: ${this.pathOf(currentURL) || currentURL}`);
@@ -308,30 +359,44 @@ export function createOAuthNavigationMethods({
           continue;
         }
         if (response.url.startsWith(OPENAI_CODEX_REDIRECT_URI)) return this.extractAuthResult(response.url);
-        throw new Error(`OAuth跳转未到达callback: status=${response.status} url=${response.url}`);
+        throw new Error(`OAuth跳转未到达callback: status=${response.status} url=${safeOAuthEndpoint(response.url)}`);
       }
-      throw new Error(`OAuth跳转次数过多，最后停在: ${currentURL}`);
+      throw new Error(`OAuth跳转次数过多，最后停在: ${safeOAuthEndpoint(currentURL)}`);
     },
 
     async exchangeCodeForToken(code) {
       this.assertNonPersonalWorkspace();
+      this.log('已验证 OAuth 回调，开始交换 code 获取 refresh_token');
       let lastError = '';
       for (const tokenURL of AUTH_OAUTH_TOKEN_URLS) {
         const body = buildAuthorizationCodeTokenBody(code, this.codeVerifier, OPENAI_CODEX_REDIRECT_URI);
-        const response = await this.fetch(tokenURL, {
-          method: 'POST',
-          headers: {
-            accept: 'application/json',
-            'content-type': 'application/x-www-form-urlencoded',
-            'user-agent': OPENAI_CODEX_USER_AGENT,
-          },
-          body,
-        });
-        if (!response.ok) {
-          lastError = `endpoint=${tokenURL} ${await this.formatErrorResponse(response)}`;
+        let response;
+        try {
+          response = await this.fetch(tokenURL, {
+            method: 'POST',
+            headers: {
+              accept: 'application/json',
+              'content-type': 'application/x-www-form-urlencoded',
+              originator: OPENAI_CODEX_ORIGINATOR,
+              'user-agent': OPENAI_CODEX_USER_AGENT,
+            },
+            body,
+          });
+        } catch {
+          lastError = `endpoint=${safeOAuthEndpoint(tokenURL)} network_error`;
           continue;
         }
-        const payload = await response.json();
+        if (!response.ok) {
+          lastError = `endpoint=${safeOAuthEndpoint(tokenURL)} ${await formatSafeOAuthErrorResponse(response)}`;
+          continue;
+        }
+        let payload;
+        try {
+          payload = await response.json();
+        } catch {
+          lastError = `endpoint=${safeOAuthEndpoint(tokenURL)} HTTP ${response.status} error=invalid_response`;
+          continue;
+        }
         const record = normalizeOpenAIAuthRecord(this.account.email, payload);
         if (this.requireNonPersonal && record.account_id !== this.selectedWorkspaceId) throw new Error('返回的 RT 不属于所选非个人工作区');
         return record;

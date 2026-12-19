@@ -46,7 +46,7 @@ import { proxyHealthRegistry } from './lib/proxy-health.js';
 import { normalizeHumanTimingSettings, sampleHumanDelayMs } from './lib/human-timing.js';
 import { isOpenAiRateLimitError } from './src/lib/openai-auth-error.js';
 import { normalizeAuthMode, authModeToPhoneMode } from './src/lib/auth-mode.js';
-import { normalizeFingerprintRecord, stringifyFingerprintRecord } from './src/lib/fingerprint-schema.js';
+import { applyAccountFingerprint, normalizeFingerprintRecord, protocolFlag, usesFixedProtocolFingerprint } from './src/lib/fingerprint-schema.js';
 import { createDynamicSemaphore } from './lib/async-semaphore.js';
 import { createSmsProviderClient, createCaptchaProviderClient } from './src/services/provider-client-factories.js';
 import { OPENAI_STAGES, inferOpenAiStage } from './lib/account-stages.js';
@@ -83,6 +83,7 @@ import { hasStoredAuthCookies } from './src/services/cached-web-session.js';
 import { normalizeBusinessWorkspaceIds, extractBusinessWorkspaceIds } from './lib/business-workspace.js';
 import { registerConversionRoutes } from './src/api/routes/conversion-routes.js';
 import { registerTeamCheckoutRoutes } from './src/api/routes/team-checkout-routes.js';
+import { registerChangeEmailRoutes } from './src/api/routes/change-email-routes.js';
 import { registerSessionExportRoutes } from './src/api/routes/session-export-routes.js';
 import { registerRemotePushRoutes } from './lib/remote-push.js';
 import { PoolScheduler, registerPoolSchedulerRoutes } from './lib/pool-scheduler.js';
@@ -154,6 +155,7 @@ const publicAccountView = account => projectPublicAccount(account, { sessionHeal
 
 const requireAdmin = (_req, _res, next) => next();
 registerTeamCheckoutRoutes(app);
+registerChangeEmailRoutes(app);
 
 app.use(createApiRetiredMiddleware());
 
@@ -484,8 +486,8 @@ async function ensureYesCaptchaSettings() {
 }
 
 const DEFAULT_PROTOCOL_SETTINGS = {
-  enabled: !['0', 'false', 'no'].includes(String(process.env.PROTOCOL_HARDENING_ENABLED || 'true').trim().toLowerCase()),
-  randomFingerprint: !['0', 'false', 'no'].includes(String(process.env.PROTOCOL_RANDOM_FINGERPRINT || 'true').trim().toLowerCase()),
+  enabled: protocolFlag(process.env.PROTOCOL_HARDENING_ENABLED, true),
+  randomFingerprint: protocolFlag(process.env.PROTOCOL_RANDOM_FINGERPRINT, true),
   fingerprintRegion: normalizeFingerprintRegionSetting(process.env.PROTOCOL_FINGERPRINT_REGION || 'AUTO'),
   humanPacingEnabled: !['0', 'false', 'no'].includes(String(process.env.PROTOCOL_HUMAN_PACING || 'true').trim().toLowerCase()),
   accountGapMsMin: Math.max(0, Number(process.env.PROTOCOL_ACCOUNT_GAP_MS_MIN || 12000) || 12000),
@@ -510,16 +512,8 @@ function normalizeProtocolSettings(value = {}) {
   const proxyPool = String(value.proxyPool ?? value.proxy_pool ?? DEFAULT_PROTOCOL_SETTINGS.proxyPool).trim();
   parseProxyPool(proxyPool);
   return {
-    enabled: value.enabled === false || value.enabled === '0' || value.enabled === 0
-      ? false
-      : value.enabled == null
-        ? DEFAULT_PROTOCOL_SETTINGS.enabled
-        : Boolean(value.enabled),
-    randomFingerprint: value.randomFingerprint === false || value.random_fingerprint === false || value.randomFingerprint === '0'
-      ? false
-      : value.randomFingerprint == null && value.random_fingerprint == null
-        ? DEFAULT_PROTOCOL_SETTINGS.randomFingerprint
-        : Boolean(value.randomFingerprint ?? value.random_fingerprint),
+    enabled: protocolFlag(value.enabled, DEFAULT_PROTOCOL_SETTINGS.enabled),
+    randomFingerprint: protocolFlag(value.random_fingerprint ?? value.randomFingerprint, DEFAULT_PROTOCOL_SETTINGS.randomFingerprint),
     fingerprintRegion: normalizeFingerprintRegionSetting(
       value.fingerprintRegion ?? value.fingerprint_region ?? DEFAULT_PROTOCOL_SETTINGS.fingerprintRegion,
     ),
@@ -632,18 +626,17 @@ function createSessionDeviceAndProxy({ proxyPool, directWhenProxyPoolEmpty = fal
   if (hardeningOn && String(settings.fingerprintRegion || '').toUpperCase() === 'AUTO') {
     void refreshEgressFingerprintRegion().catch(() => {});
   }
-  const fingerprint = hardeningOn && settings.randomFingerprint
-    ? generateFingerprint(resolveEffectiveFingerprintRegion(settings))
-    : STATIC_DEVICE_FINGERPRINT;
+  const fixed = usesFixedProtocolFingerprint(settings);
+  const fingerprint = fixed ? STATIC_DEVICE_FINGERPRINT : generateFingerprint(resolveEffectiveFingerprintRegion(settings));
 
   const hasRequestProxyPool = proxyPool !== undefined;
   const proxy = resolveSessionProxy({
     pool: hasRequestProxyPool ? String(proxyPool || '') : settings.proxyPool,
-    env: hasRequestProxyPool ? {} : process.env,
+    env: hasRequestProxyPool && directWhenProxyPoolEmpty ? {} : process.env,
     directWhenEmpty: hasRequestProxyPool && directWhenProxyPoolEmpty,
     refreshSession: !hasRequestProxyPool,
   });
-  return { fingerprint, proxy, settings };
+  return { fingerprint, fingerprintSource: fixed ? '固定模板' : '本次生成', proxy, settings };
 }
 
 function currentEgressBinding() {
@@ -676,22 +669,14 @@ function createAccountSessionDeviceAndProxy(account = null, network = {}) {
   const requestScopedNetwork = network.proxyPool !== undefined;
   const egress = requestScopedNetwork ? null : currentEgressBinding();
   if (egress) noteAccountEgressMismatch(account, egress);
-  let fingerprint = normalizeStoredFingerprint(account.fingerprint_json);
-  if (!fingerprint) {
-    fingerprint = session.fingerprint;
-    account.fingerprint_json = stringifyFingerprintRecord(fingerprint);
-    account.fingerprint_created_at = account.fingerprint_created_at || nowIso();
-  } else if (!Number(fingerprint.schemaVersion || 0)) {
-    account.fingerprint_json = stringifyFingerprintRecord(fingerprint);
-  }
-  account.fingerprint_region = fingerprint.region || account.fingerprint_region || '';
+  applyAccountFingerprint(session, account, normalizeStoredFingerprint, nowIso);
   if (egress) {
     account.egress_country = account.egress_country || egress.egress_country;
     account.egress_ip = account.egress_ip || egress.egress_ip;
     account.egress_source = account.egress_source || egress.egress_source;
   }
   account.updatedAt = nowIso();
-  return { ...session, fingerprint };
+  return session;
 }
 
 function createYesCaptchaClient(settings = getYesCaptchaSettings()) {
@@ -1322,6 +1307,7 @@ app.post('/api/v2/accounts/business-join/convert-rt', requireAdmin, async (req, 
 app.post('/api/v2/accounts/codex-auth', requireAdmin, async (req, res) => {
   try {
     await ensureDatabase();
+    const scope = String(req.body?.scope || '').toLowerCase() === 'all' ? 'all' : 'selected';
     const phoneMode = authModeToPhoneMode(getAuthMode());
     const force = Boolean(req.body?.force);
     const reuseStoredSession = req.body?.reuseStoredSession !== false;
@@ -1544,7 +1530,7 @@ app.get('/api/v2/system/proxy-health', requireAdmin, (_req, res) => {
 });
 
 registerBrowserSessionProbeRoute(app, { requireAdmin, ensureDatabase, findAccountById, getSessionReloginConcurrency, protocolRequestNetwork, accountRequestNetwork, probeSessionThroughConfiguredProxy });
-registerProtocolPipelineRoutes(app, { requireAdmin, ensureDatabase, findAccountById, getSessionReloginConcurrency, protocolRequestNetwork, runSessionHealthCheckForAccount, runAllWorkspaceCodexAuthForAccount, publicAccountView });
+registerProtocolPipelineRoutes(app, { requireAdmin, ensureDatabase, findAccountById, getSessionReloginConcurrency, protocolRequestNetwork, runSessionHealthCheckForAccount, runAllWorkspaceCodexAuthForAccount, runBusinessCodexAuthForAccount, publicAccountView });
 registerProtocolLogoutAllRoutes(app, {
   updateAccount: (id, patch) => accountRepository.updateById(id, patch),
   requireAdmin, ensureDatabase, findAccountById, getConcurrency: getSessionReloginConcurrency, protocolRequestNetwork,

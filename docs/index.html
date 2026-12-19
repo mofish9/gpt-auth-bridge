@@ -293,12 +293,14 @@
               </label>
               <label class="team-region-field" for="team-country">国家 / 地区
                 <select id="team-country" name="country">
-                  <option value="EG" selected>埃及（EG）</option><option value="US">美国（US）</option><option value="SE">瑞典（SE）</option><option value="PH">菲律宾（PH）</option><option value="TH">泰国（TH）</option><option value="GB">英国（GB）</option><option value="CA">加拿大（CA）</option><option value="ZA">南非（ZA）</option><option value="AU">澳大利亚（AU）</option><option value="JP">日本（JP）</option><option value="SG">新加坡（SG）</option><option value="DE">德国（DE）</option>
+                  <option value="auto">自动识别账单地区</option><option value="EG" selected>埃及（EG）</option><option value="US">美国（US）</option><option value="SE">瑞典（SE）</option><option value="PH">菲律宾（PH）</option><option value="TH">泰国（TH）</option><option value="GB">英国（GB）</option><option value="CA">加拿大（CA）</option><option value="ZA">南非（ZA）</option><option value="AU">澳大利亚（AU）</option><option value="JP">日本（JP）</option><option value="SG">新加坡（SG）</option><option value="DE">德国（DE）</option>
                 </select>
               </label>
               <label class="team-seats-field" for="team-seat-quantity">席位数
                 <input id="team-seat-quantity" name="seatQuantity" type="number" min="2" step="1" value="2" required />
               </label>
+              <button class="button team-checkout-wide" type="button" id="team-free-preset">使用首月优惠预设（月付 · 5 席）</button>
+              <label class="team-checkout-auto team-checkout-wide"><input id="team-free-campaign" name="freeCampaign" type="checkbox" />申请 Team 首月优惠</label>
               <label class="team-checkout-wide" for="team-coupon">优惠码 / 链接 <span class="team-optional">可选</span>
                 <input id="team-coupon" name="coupon" type="text" maxlength="4096" placeholder="优惠码或完整优惠链接" spellcheck="false" />
               </label>
@@ -399,7 +401,7 @@
               <li class="login-step" data-login-stage="2"><span class="login-step-marker">3</span><span class="login-step-label">验证密码</span></li>
               <li class="login-step" data-login-stage="3"><span class="login-step-marker">4</span><span class="login-step-label">验证 2FA</span></li>
               <li class="login-step" data-login-stage="4"><span class="login-step-marker">5</span><span class="login-step-label">获取首个 RT</span></li>
-              <li class="login-step" data-login-stage="5"><span class="login-step-marker">6</span><span class="login-step-label">授权工作区</span></li>
+              <li class="login-step" data-login-stage="5"><span class="login-step-marker">6</span><span class="login-step-label">核对与授权工作区</span></li>
               <li class="login-step" data-login-stage="6"><span class="login-step-marker">7</span><span class="login-step-label">完成</span></li>
             </ol>
           </aside>
@@ -443,6 +445,11 @@
                 <div class="login-mode-options">
                   <label class="login-mode-option"><input type="radio" name="login-workspace-mode" value="session" />仅协议登录</label>
                   <label class="login-mode-option"><input type="radio" name="login-workspace-mode" value="all" checked />全部工作区 RT</label>
+                  <label class="login-mode-option"><input type="radio" name="login-workspace-mode" value="workspace" />加入指定工作区</label>
+                  <label class="login-target-workspace hidden" id="login-target-workspace-wrap" for="login-target-workspace-id">
+                    工作区 ID
+                    <input id="login-target-workspace-id" type="text" autocomplete="off" spellcheck="false" placeholder="输入 workspace ID" />
+                  </label>
                 </div>
               </fieldset>
               <p class="login-help" id="login-mode-description">直接使用 Codex OAuth 验证账号、密码和 2FA；获取个人 RT 后，复用本次登录授权全部工作区。</p>
@@ -451,14 +458,14 @@
               <div class="login-proxy-head">
                 <div class="login-proxy-title">
                   <span id="login-proxy-title">协议登录网络</span>
-                  <small>配置只保存在当前浏览器，不写入服务器。可选择直连、本地代理或代理池。</small>
+                  <small>页面配置只保存在当前浏览器。默认出口遵循服务器设置，也可选择本地代理或自定义代理池。</small>
                 </div>
               </div>
               <div class="login-proxy-options">
                 <fieldset id="login-proxy-mode" class="login-mode-group">
                   <legend>出口模式</legend>
                   <div class="login-mode-options">
-                    <label class="login-mode-option"><input type="radio" name="login-proxy-mode" value="direct" checked />直连</label>
+                    <label class="login-mode-option"><input type="radio" name="login-proxy-mode" value="direct" checked />默认出口</label>
                     <label class="login-mode-option"><input type="radio" name="login-proxy-mode" value="local" />本地代理</label>
                     <label class="login-mode-option"><input type="radio" name="login-proxy-mode" value="pool" />自定义代理池</label>
                   </div>
@@ -470,7 +477,7 @@
                   <textarea id="login-proxy-pool" rows="3" spellcheck="false" placeholder="每行一个代理，支持 host:port:user:pass、user:pass@host:port 或 socks5://user:pass@host:port"></textarea>
                 </label>
               </div>
-              <div class="status-line" id="login-proxy-status" role="status" aria-live="polite">当前使用直连。</div>
+              <div class="status-line" id="login-proxy-status" role="status" aria-live="polite">使用服务器默认出口：已配置代理时走代理，未配置时直连。</div>
             </section>
             <div class="login-workbench-actions">
               <button class="button button-primary" id="start-protocol-login" type="button">开始获取全部 RT</button>
@@ -647,7 +654,7 @@
             </div>
             <div class="status-line" id="health-status">等待自动测活。</div>
             <pre class="logout-progress hidden" id="logout-progress" aria-live="polite"></pre>
-             <div class="accounts health-table" id="health-table" aria-label="测活账号列表"><table><thead><tr><th scope="col">名称</th><th scope="col">邮箱</th><th scope="col">状态</th><th scope="col">5 小时</th><th scope="col">7 天</th><th scope="col" title="当前登录设备列表中的设备数量，不代表设备实时联网状态">在线设备</th><th scope="col" title="Plus 零元试用资格，国家跟随代理出口">零元试用</th></tr></thead><tbody id="health-body"><tr><td colspan="7" class="empty">等待测活。</td></tr></tbody></table></div>
+             <div class="accounts health-table" id="health-table" aria-label="测活账号列表"><table><thead><tr><th scope="col">名称</th><th scope="col">邮箱</th><th scope="col">状态</th><th scope="col">5 小时</th><th scope="col">7 天</th><th scope="col" title="当前可用的 Codex 额度重置次数">重置卡</th><th scope="col" title="Business 月付金额为 0 时有优惠资格；国家跟随代理出口">优惠资格</th><th scope="col" title="当前登录设备列表中的设备数量，不代表设备实时联网状态">在线设备</th></tr></thead><tbody id="health-body"><tr><td colspan="8" class="empty">等待测活。</td></tr></tbody></table></div>
             <div class="accounts account-preview hidden" aria-label="账号预览">
               <table>
                 <colgroup>
@@ -724,6 +731,7 @@
       <div class="push-dialog-heading"><div><h3 id="login-sub2-title">Sub2API 推送配置</h3><p>仅加密保存在当前浏览器</p></div><button type="button" class="button button-secondary" data-close-dialog="sub2-push-dialog" aria-label="关闭 Sub2API 配置">关闭</button></div>
       <div class="push-config-body">
         <div class="push-connection-fields">
+          <label>推送目标<select id="login-sub2-profile" data-private></select></label>
           <label>服务地址<input id="login-sub2-base-url" type="url" autocomplete="off" placeholder="https://sub2.example.com" /></label>
           <label>Admin Key<span class="login-sub2-secret"><input id="login-sub2-admin-key" type="password" autocomplete="off" placeholder="填写管理密钥" /><button class="button button-secondary" id="toggle-login-sub2-key" type="button">显示</button></span></label>
           <label class="push-checkbox-label"><input id="login-sub2-use-proxy" type="checkbox" /> 为推送账号指定代理</label>
@@ -786,7 +794,7 @@
           </div>
         </details>
       </div>
-      <div class="push-config-footer"><div class="status-line" id="login-sub2-status" role="status" aria-live="polite">填写连接信息并选择推送分组。</div><button class="button button-primary" id="save-login-sub2-config" type="button">保存配置</button></div>
+      <div class="push-config-footer"><div class="status-line" id="login-sub2-status" role="status" aria-live="polite">填写连接信息并选择推送分组。</div><button class="button button-primary" id="save-login-sub2-config" type="button">保存并启用</button></div>
     </dialog>
 
     <dialog class="push-config push-config-cpa" id="cpa-push-dialog" aria-labelledby="cpa-push-title">

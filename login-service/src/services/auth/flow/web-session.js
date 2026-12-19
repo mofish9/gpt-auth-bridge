@@ -10,6 +10,7 @@ import {
 import { Cookie as defaultCookie } from 'tough-cookie';
 import { firstNonEmpty as defaultFirstNonEmpty, decodeJwtPayload } from '../../../../lib/jwt-utils.js';
 import { isInitialAuthEgressBlock as defaultIsInitialAuthEgressBlock } from '../../../../lib/proxy-config.js';
+import { safeOAuthEndpoint as defaultSafeOAuthEndpoint } from '../../../../lib/openai-oauth.js';
 import { parseOpenAiAuthErrorUrl as defaultParseOpenAiAuthErrorUrl } from '../../../lib/openai-auth-error.js';
 import { randomUUID as defaultRandomUUID } from 'crypto';
 
@@ -27,6 +28,7 @@ export function createWebSessionMethods({
   normalizeAuthContinueUrl = defaultNormalizeAuthContinueUrl,
   parseOpenAiAuthErrorUrl = defaultParseOpenAiAuthErrorUrl,
   randomUUID = defaultRandomUUID,
+  safeOAuthEndpoint = defaultSafeOAuthEndpoint,
   sleep,
 } = {}) {
   return {
@@ -126,6 +128,8 @@ export function createWebSessionMethods({
       }
 
       this.log('ChatGPT Web：进入 OpenAI OAuth');
+      this.authContinuation = { phase: 'chatgpt', url: signInUrl, recoveryAttempted: false };
+      this.authResponseWorkspaces = null;
       await this.humanPause('navigate');
       const oauthResp = await this.fetch(signInUrl, {
         redirect: 'follow',
@@ -260,7 +264,7 @@ export function createWebSessionMethods({
           error.code = authFailure.code;
           throw error;
         }
-        throw new Error(`ChatGPT Web 跳转未完成: status=${response.status} url=${response.url}`);
+        throw new Error(`ChatGPT Web 跳转未完成: status=${response.status} url=${safeOAuthEndpoint(response.url)}`);
       }
       return this.readChatGptAccessToken();
     },
@@ -268,7 +272,16 @@ export function createWebSessionMethods({
     async importStoredCookieStorageState() {
       let state;
       try { state = JSON.parse(String(this.account?.storage_state_json || '')); } catch { state = null; }
+      return this.restoreCookieStorageState(state);
+    },
+
+    async restoreCookieStorageState(storageState) {
+      let state = storageState;
+      if (typeof state === 'string') {
+        try { state = JSON.parse(state); } catch { state = null; }
+      }
       const cookies = Array.isArray(state?.cookies) ? state.cookies : [];
+      await this.jar.removeAllCookies();
       let imported = 0;
       for (const item of cookies) {
         const domain = String(item?.domain || '').trim();
@@ -304,7 +317,8 @@ export function createWebSessionMethods({
       this.assertSupportedAuthStep(started);
       const pathName = this.pathOf(started?.continueUrl || '');
       const credentialFallback = this.isPasswordTotpAccount()
-        && (pathName === '/log-in' || pathName === '/log-in/password' || pathName.includes('/mfa'));
+        && (pathName === '/log-in' || pathName === '/log-in/password' || pathName.includes('/mfa')
+          || this.isEmailCodeChallenge(started));
       const allowed = pathName === '/oauth/authorize'
         || pathName === '/oauth/consent'
         || pathName === '/sign-in-with-chatgpt/codex/consent'

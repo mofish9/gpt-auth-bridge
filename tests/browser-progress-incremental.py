@@ -76,43 +76,60 @@ def check_incremental_progress(browser, url):
                 validationFailure: {code: 'VALIDATION_TIMEOUT', stage: 'browser_navigation', reason: 'SDK_NOT_READY'}});
             sendProgress('account_log', {email: 'fixture-153@example.com', msg: '提交账号密码'});
             sendProgress('account_done', {email: 'fixture-153@example.com', ok: false, error: '密码不正确'});
-            sendProgress('account_log', {email: 'fixture-154@example.com', msg: '提交账号密码'});
-            sendProgress('account_done', {email: 'fixture-154@example.com', ok: false,
+            sendProgress('account_done', {email: 'fixture-154@example.com', ok: false, error: 'fixture-error',
+                validationFailure: {code: 'BROWSER_NAVIGATION_FAILED', stage: 'browser_navigation',
+                    attempt: 1, reason: 'EDGE_CHALLENGE', httpStatus: 403}});
+            sendProgress('account_done', {email: 'fixture-155@example.com', ok: false, error: 'fixture-error',
+                validationFailure: {code: 'EMAIL_VERIFICATION_REQUIRED', retryable: false}});
+            sendProgress('account_phase', {email: 'fixture-156@example.com', phase: 'workspace_catalog'});
+            sendProgress('account_done', {email: 'fixture-156@example.com', ok: false,
+                validationFailure: {code: 'WORKSPACE_CATALOG_UNAVAILABLE', reason: 'WORKSPACE_SESSION_MISSING', retryable: false}});
+            sendProgress('account_log', {email: 'fixture-157@example.com', msg: '提交账号密码'});
+            sendProgress('account_done', {email: 'fixture-157@example.com', ok: false,
                 error: 'Failed to perform, curl: (35) BoringSSL SSL_connect: Connection closed abruptly (SSL_ERROR_SYSCALL)'});
-            sendProgress('account_done', {email: 'fixture-155@example.com', ok: false, error: 'curl: (28) Operation timed out'});
-            sendProgress('account_done', {email: 'fixture-156@example.com', ok: false, error: 'fixture-error',
-                validationFailure: {code: 'BROWSER_NAVIGATION_FAILED', reason: 'EDGE_CHALLENGE', httpStatus: 403}});
-            sendProgress('account_done', {email: 'fixture-157@example.com', ok: false, error: 'fixture-error',
+            sendProgress('account_done', {email: 'fixture-158@example.com', ok: false, error: 'curl: (28) Operation timed out'});
+            sendProgress('account_done', {email: 'fixture-159@example.com', ok: false, error: 'fixture-error',
                 validationFailure: {code: 'BROWSER_NAVIGATION_FAILED', reason: 'HTTP_ERROR', httpStatus: 429}});
-            sendProgress('account_done', {email: 'fixture-158@example.com', ok: false,
+            sendProgress('account_done', {email: 'fixture-160@example.com', ok: false,
                 error: 'OpenAI 登录触发 Turnstile，自动求解失败：验证页面加载失败，HTTP 403 | fixture-only'});
-            sendProgress('account_done', {email: 'fixture-150@example.com', ok: true, businessSuccess: 0,
+            sendProgress('account_done', {email: 'fixture-150@example.com', ok: true, personalOk: true, businessSuccess: 0,
                 timings: {total: {durationMs: 2500, calls: 1}}});
             sendProgress('summary', {ok: true, success: 1, failed: 0, results: [], accounts: []});
             fixtureStream.close();
         }''')
         expect(target.locator('.login-account-stage')).to_have_text('已完成')
+        expect(target.locator('.login-account-log')).to_contain_text('个人工作区 RT 已保存')
         expect(page.locator('.login-account-progress').nth(151).locator('.login-account-stage')).to_have_text('辅助验证失败')
         expect(page.locator('.login-account-progress').nth(151).locator('.login-account-log')).to_contain_text('HTTP 503')
         expect(page.locator('.login-account-progress').nth(152).locator('.login-account-stage')).to_have_text('辅助验证超时')
         expect(page.locator('.login-account-progress').nth(152).locator('.login-account-log')).to_contain_text('验证 SDK 未就绪')
         expect(page.locator('.login-account-progress').nth(153).locator('.login-account-stage')).to_have_text('验证密码失败')
+        expect(page.locator('.login-account-progress').nth(154).locator('.login-account-stage')).to_have_text('上游访问受限')
+        expect(page.locator('.login-account-progress').nth(154).locator('.login-account-log')).to_contain_text('Cloudflare challenge，HTTP 403')
+        expect(page.locator('.login-account-progress').nth(155).locator('.login-account-stage')).to_have_text('需要邮箱验证')
+        catalog = page.locator('.login-account-progress').nth(156)
+        expect(catalog.locator('.login-account-log')).to_contain_text('正在核对工作区归属')
+        expect(catalog.locator('.login-account-log')).not_to_contain_text('逐个授权已加入的工作区')
         page.wait_for_function("async () => (await browserWorkspace.read())?.state?.loginProgress?.[150]?.[1]?.timings?.total?.durationMs === 2500")
         page.reload()
         expect(page.locator('.login-account-progress')).to_have_count(200)
-        network_row = page.locator('.login-account-progress').nth(154)
+        network_row = page.locator('.login-account-progress').nth(157)
         expect(network_row.locator('.login-account-stage')).to_have_text('TLS 握手中断')
         expect(network_row.locator('.login-account-log')).to_contain_text('未收到这次请求的 HTTP 响应')
         expect(network_row.locator('.login-account-log')).to_contain_text('curl: (35)')
-        expect(page.locator('.login-account-progress').nth(155).locator('.login-account-stage')).to_have_text('网络请求超时')
+        expect(page.locator('.login-account-progress').nth(158).locator('.login-account-stage')).to_have_text('网络请求超时')
         rows = page.locator('.login-account-progress')
-        expect(rows.nth(156).locator('.login-account-stage')).to_have_text('上游访问受限')
-        expect(rows.nth(156).locator('.login-account-log')).to_contain_text('HTTP 403')
-        expect(rows.nth(157).locator('.login-account-stage')).to_have_text('上游请求限流')
-        expect(rows.nth(157).locator('.login-account-log')).to_contain_text('HTTP 429')
-        expect(rows.nth(158).locator('.login-account-stage')).to_have_text('验证页面加载失败')
-        expect(rows.nth(158).locator('.login-account-log')).to_contain_text('未提供具体原因')
-        expect(rows.nth(158).locator('.login-account-log')).not_to_contain_text('fixture-only')
+        expect(rows.nth(159).locator('.login-account-stage')).to_have_text('上游请求限流')
+        expect(rows.nth(159).locator('.login-account-log')).to_contain_text('HTTP 429')
+        expect(rows.nth(160).locator('.login-account-stage')).to_have_text('验证页面加载失败')
+        expect(rows.nth(160).locator('.login-account-log')).to_contain_text('未提供具体原因')
+        expect(rows.nth(160).locator('.login-account-log')).not_to_contain_text('fixture-only')
+        expect(catalog.locator('.login-account-stage')).to_have_text('工作区归属待确认')
+        expect(catalog.locator('.login-account-log')).to_contain_text('缺少工作区会话信息')
+        expect(page.locator('.login-account-progress').nth(155).locator('.login-account-stage')).to_have_text('需要邮箱验证')
+        expect(page.locator('.login-account-progress').nth(155).locator('.login-account-log')).to_contain_text('已停止自动重试')
+        expect(page.locator('.login-account-progress').nth(154).locator('.login-account-stage')).to_have_text('上游访问受限')
+        expect(page.locator('.login-account-progress').nth(154).locator('.login-account-log')).to_contain_text('Cloudflare challenge，HTTP 403')
         expect(page.locator('.login-account-progress').nth(151).locator('.login-account-stage')).to_have_text('辅助验证失败')
         expect(page.locator('.login-account-progress').nth(151).locator('.login-account-log')).to_contain_text('HTTP 503')
         expect(page.locator('.login-account-progress').nth(152).locator('.login-account-stage')).to_have_text('辅助验证超时')

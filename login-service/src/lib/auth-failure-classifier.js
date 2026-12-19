@@ -1,4 +1,5 @@
 import { validationFailureFields } from '../../lib/validation-error.js';
+import { isValidationAccessBlocked } from '../../../docs/validation-failure.js';
 
 export const AUTH_FAILURE_CATEGORIES = Object.freeze({
   BROWSER_UNAVAILABLE: 'browser_unavailable',
@@ -23,11 +24,12 @@ export const AUTH_FAILURE_CATEGORIES = Object.freeze({
 });
 
 export function classifyAuthFailure(input = '') {
+  if (isValidationAccessBlocked(input)) return AUTH_FAILURE_CATEGORIES.EGRESS_BLOCKED;
   const code = validationFailureFields(input).validationFailure?.code;
   if (code === 'BROWSER_PROXY_FAILED') return AUTH_FAILURE_CATEGORIES.EGRESS_BLOCKED;
   if (code?.startsWith('BROWSER_')) return AUTH_FAILURE_CATEGORIES.BROWSER_UNAVAILABLE;
   if (code === 'VALIDATION_TIMEOUT') return AUTH_FAILURE_CATEGORIES.VALIDATION_TIMEOUT;
-  if (code === 'VALIDATION_CONTEXT_MISMATCH') return AUTH_FAILURE_CATEGORIES.VALIDATION_CONTEXT;
+  if (['VALIDATION_CONTEXT_MISMATCH', 'EMAIL_VERIFICATION_REQUIRED', 'AUTH_CONTINUATION_FAILED', 'WORKSPACE_DISCOVERY_FAILED'].includes(code)) return AUTH_FAILURE_CATEGORIES.VALIDATION_CONTEXT;
   if (code === 'VALIDATION_CONFIG_MISSING' || code === 'VALIDATION_PROVIDER_FAILED') return AUTH_FAILURE_CATEGORIES.VALIDATION_CONFIG;
   if (code === 'VALIDATION_CANCELLED' || input?.name === 'AbortError') return AUTH_FAILURE_CATEGORIES.CANCELLED;
   if (code === 'VALIDATION_CHALLENGE_FAILED') return AUTH_FAILURE_CATEGORIES.CAPTCHA_BLOCKED;

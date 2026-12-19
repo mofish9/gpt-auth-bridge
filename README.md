@@ -22,8 +22,9 @@ npm start
 
 - `HOST` 默认 `127.0.0.1`，`PORT` 默认 `4173`。
 - `PYTHON` 可指定 Python 路径；默认查找根目录 `.venv`、旧 `login-service/.venv` 和系统 PATH。
-- 默认直连，不会隐式使用本机 `127.0.0.1:7890`。服务器级任务仍可显式设置固定代理 `OPENAI_PROXY_URL` 或前置代理 `PROXY_CHAIN_URL`。不再提供单独的服务器内置代理池，也不读取旧的 `APP_PROXY_POOL` / `PROXY_POOL` 环境变量。
-- 协议登录页面统一提供“直连”“本地代理”和“自定义代理池”三种模式；本地代理端口、代理池和模式都保存在当前浏览器，并随请求发送。本地代理默认使用 `127.0.0.1:7890`，可在页面修改端口。
+- Codex OAuth 的 `originator` 与 User-Agent 默认按官方 Rust 客户端 0.172.0 的格式生成；如上游兼容性要求固定值，可通过 `OPENAI_CODEX_USER_AGENT` 覆盖（仅接受 1–200 个可打印 ASCII 字符）。
+- 默认出口遵循服务器 `OPENAI_PROXY_URL`，未配置时直连，不会隐式使用本机 `127.0.0.1:7890`；服务器还可设置前置代理 `PROXY_CHAIN_URL`。不再提供单独的服务器内置代理池，也不读取旧的 `APP_PROXY_POOL` / `PROXY_POOL` 环境变量。
+- 协议登录页面统一提供“默认出口”“本地代理”和“自定义代理池”三种模式；本地代理端口、代理池和模式都保存在当前浏览器，并随请求发送。默认出口兼容已有 `proxyMode: direct` 设置，服务器代理凭据仅保存在服务器配置。本地代理默认使用 `127.0.0.1:7890`，可在页面修改端口；自定义代理池为空时仍直接连接。
 - 自定义代理池支持 `hostname:port:username:password`、`socks5://username:password@host:port`、`username:password@hostname:port` 和 `hostname:port@username:password`，可混合使用，每行一个或用分号分隔。用户名、密码中的 `@`、`:`、`%` 等特殊字符需要 URL 编码。
 
 ## 浏览器保存数据
@@ -87,6 +88,34 @@ API 接入模式支持基础地址（例如 `https://example.com/v1`）或完整
 “测试模型”下方可设置“思考程度”，初始为中等（medium），可选择模型默认、none、minimal、low、medium、high、xhigh 或 max。账号测试每题只发送一次请求。Codex 0.169.0 在 gpt-6.2-astra 上选择 ultra 时会启用任务委派，主请求采用模型目录指定的 xhigh。账号测试因此禁用 ultra。自定义 API 若提供 ultra 扩展，可选择该档并按原值发送。账号模式与 API 模式均使用本轮选择，测试期间锁定，结果标题显示所选程度；配置保存在当前浏览器。Responses 使用 `reasoning.effort`，Chat Completions 使用 `reasoning_effort`；“模型默认”不发送该参数。具体可用值取决于模型和接入服务，不支持的值会由上游拒绝，不会自动降级重试。
 
 每个目标默认仅运行糖果题（沿用参考项目的摸馒头题，预期答案 21）；勾选“同时测试鹈鹕题”后增加动画题。页面调度和服务端统一使用配置文件中的 TASK_CONCURRENCY（例如配置为 10 时最多并行执行 10 题），不再固定为两题。结果区优先适配首屏高度，阶段、首字时间、耗时和输出 Token 默认收在“过程与统计”中。答案支持 Markdown 排版和原文切换。鹈鹕 HTML/SVG 在输出过程中约每 1.5 秒刷新预览，以 1024×768 画布缩放展示，点击画面即可放大；普通预览和放大窗口可同步暂停/继续 CSS 与 SMIL 动画，暂停动画不停止生成。预览保留独立沙箱来源，移除模型脚本和外部资源，仅允许应用固定的动画控制脚本通过随机 CSP nonce 运行；动画质量由用户评审。停止、超时或失败后保留已生成的部分内容，本轮结果不持久保存；显式选择 xhigh、max 或 API 的 ultra 时，单题从请求上游开始最多等待 20 分钟，其他选择为 150 秒。首字时间以收到可展示的正文为准，超时会提示当时在等待响应头、首字还是生成完成。
+
+## 换绑邮箱接口与脚本
+
+两步接口均为 `POST`，请求头为 `Content-Type: application/json`：
+
+- `/api/v2/accounts/change-email/begin`：提交 `accessToken`、新邮箱 `email`，发送验证请求。可传 `auth0_client_id`，默认使用请求示例中的客户端 ID。
+- `/api/v2/accounts/change-email/verify`：提交同一账号的 `accessToken`、同一新邮箱 `email` 和六位数字字符串 `code`（保留开头的零）。
+
+两步均可传 `accountId`（对应 `chatgpt-account-id`）、`cookie`（完整 Cookie 请求头值）、`deviceId`、`proxyUrl`（HTTP(S) / SOCKS5 代理，省略时直连）。接口无状态，不保存 Token、Cookie 或验证码，也不修改浏览器中的账号记录。成功返回 `{ "ok": true, "step": "begin", "email": "new@example.com", "status": "verification_required" }`；verify 成功时 status 为 `verified`。上游响应格式未提供，当前接受成功 HTTP 状态下的 JSON 对象或空响应，并拒绝显式失败结果；仍需实际账号联调确认上游行为。
+
+启动服务后，在已被 Git 忽略的 `credentials.change-email.json` 中填写：
+
+```json
+{
+  "accessToken": "YOUR_ACCESS_TOKEN",
+  "email": "new@example.com",
+  "accountId": "YOUR_CHATGPT_ACCOUNT_ID",
+  "cookie": "YOUR_COOKIE_HEADER",
+  "deviceId": "YOUR_DEVICE_ID"
+}
+```
+
+```sh
+npm run account:change-email -- begin --input credentials.change-email.json
+npm run account:change-email -- verify --input credentials.change-email.json --code 012345
+```
+
+脚本默认连接 `http://127.0.0.1:4173`，可用 `--base-url` 指定服务地址，`--email` 覆盖文件中的新邮箱。验证码也可放在输入文件的 `code` 字段中。两步应使用相同的凭据和代理出口。脚本不自动重试；超时或断连后应先检查实际结果。换绑成功后重新登录，并更新本地账号邮箱及凭据。
 
 ## 生成 Team 长链接
 
@@ -156,7 +185,15 @@ Token 输入会处理 JWT 的粘贴换行、零宽字符、Bearer 前缀、JSON 
 
 正式登录前，先通过该账号实际选中的代理（含首跳链路）访问 OAuth 入口并跟随跳转，确认能到达登录页。检测不携带账号邮箱、密码、TOTP 或已有 Cookie；页面显示脱敏代理地址、结果和耗时。检测失败不提交账号凭据，直连模式同样检测。每个登录流程只检测一次，成功后保持原代理；Session 流程重试时重新检测。`APP_PROXY_PREFLIGHT_TIMEOUT_MS` 设置检测总超时，默认 15000 毫秒。检测通过仅代表当时链路可用。
 
+“默认出口”使用服务器配置的固定代理，未配置时使用服务器直连出口。HTTP 连通性检测通过不保证后续浏览器辅助验证获准访问：验证页面返回 403、429 或明确的 Cloudflare challenge 时，会显示“上游访问受限”或“上游请求限流”并停止自动重试。此时不能据此判断密码或 2FA 是否正确；请按提示在官方页面验证或联系服务方核查限制。日志仅在辅助验证完成、实际发送凭据时显示“提交账号密码”或“提交 2FA 验证码”。
+
+仅协议登录、全部工作区 RT、退出全部会话、自踢和重设 2FA 共用密码/TOTP 认证。登录阶段遇到邮箱验证码页面时，会在同一代理、Cookie 和 OAuth 会话中尝试切换到密码页面一次，获准后继续密码和 TOTP。若密码页面仍跳回邮箱验证，或已提交密码/TOTP 后上游额外要求邮箱验证，则显示“需要邮箱验证”并停止本轮自动重试；不会重复发送邮箱验证码或重复提交密码。已有有效 Session 的操作继续优先复用 Session。
+
+密码和 2FA 完成后，工作区选择依次读取当前授权页、当前认证 JSON 响应和旧版会话 Cookie；支持上游使用精简 Cookie 的情况。Web Session 与 Codex RT 各自跟随原 OAuth 回调，2FA 响应缺少地址时不猜测 Codex 授权页。若授权信息缺失，保留当前 Cookie、代理、state、nonce 和 PKCE 续接原授权一次；仍缺失或上游重新要求凭据时停止，并显示“工作区授权失败”或“登录授权未完成”。
+
 默认 **全部工作区 RT**：直接走 Codex OAuth，获取个人 RT，再沿用同一 Cookie、设备和代理连接授权已加入的工作区；不先登录 ChatGPT Web。部分工作区失败仍可导出成功结果。
+
+个人账号与工作区 RT 下载继续使用 Sub2API 的 `sub2api-data` v1 格式。OAuth 的 `client_id` 会扁平写入 `credentials.client_id`；`credentials.expires_at` 使用 RFC3339，供 Sub2API 提前刷新。只有缺少 RT 的纯 access-token 账号才会同时设置账号级 Unix `expires_at` 与 `auto_pause_on_expired: true`；空 RT/ID token、`expires_in` 和重复的 `credentials.account_id` 不再写入。
 
 页面步骤对应“连接 Codex → 账号 / 密码 / 2FA → 获取个人 RT → 授权工作区 → 完成”。开头的代理连通性检查只验证出口能到达认证服务，不执行 ChatGPT Web 登录；没有 Web Session 或已有过期 Session 时，都从 Codex OAuth 直接验证账号。每个工作区单独交换授权码和 RT，复用本次认证；若上游要求再次验证，则按实际授权步骤处理。
 

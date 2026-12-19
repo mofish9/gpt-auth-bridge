@@ -1,14 +1,16 @@
-import { extractBusinessWorkspaceIds, readWorkspaceSessionPayload, resolveWorkspaceSelection } from '../../lib/business-workspace.js';
+import { readWorkspaceSessionPayload } from '../../lib/business-workspace.js';
+import { normalizeCatalog, workspaceOwnershipKind } from '../../lib/workspace-page.js';
 import { protocolLoginCredentialIssue } from '../domain/accounts/account-domain.js';
 import { withAccountTimings, measureStage } from '../../lib/stage-timing.js';
 import { accountQueueDuration } from '../../lib/task-concurrency.js';
 import { terminalLoginFailure } from './monitor-coordinator.js';
-import { validationFailureFields } from '../../lib/validation-error.js';
+import { validationError, validationFailureFields } from '../../lib/validation-error.js';
 import { requestSignal } from './request-scope.js';
 
 // Old clients may still submit personal; it now includes all workspaces.
 export function normalizeProtocolPipelineMode(value) {
-  return String(value || '').trim() === 'session' ? 'session' : 'all';
+  const mode = String(value || '').trim();
+  return ['session', 'workspace'].includes(mode) ? mode : 'all';
 }
 
 export async function runProtocolLoginPipelineAccount(account, options) {
@@ -41,25 +43,45 @@ export async function runProtocolLoginPipelineAccount(account, options) {
 }
 
 async function executeProtocolLogin(account, {
-  workspaceMode, requireNonPersonal = false, runSessionLogin, runAllWorkspaces, hooks = {},
+  workspaceMode, workspaceId = '', requireNonPersonal = false, runSessionLogin, runAllWorkspaces, runTargetWorkspace, hooks = {},
 }) {
   const mode = normalizeProtocolPipelineMode(workspaceMode);
   const identity = { id: account.id, email: account.email };
-  const phase = mode === 'session' ? 'protocol' : 'codex';
+  const phase = mode === 'all' ? 'codex' : 'protocol';
   hooks.start?.({ ...identity, phase });
   const onLog = current => data => hooks.log?.({ ...data, ...identity, phase: current });
   let result;
   try {
     const issue = protocolLoginCredentialIssue(account);
     if (issue) throw new Error(issue);
-    if (mode === 'session') {
-      const session = await runSessionLogin(account, { requireNonPersonal, onLog: onLog('protocol') });
+    if (mode !== 'all') {
+      const session = await runSessionLogin(account, {
+        requireNonPersonal: mode === 'session' && requireNonPersonal,
+        onLog: onLog('protocol'),
+      });
       result = {
         ok: Boolean(session.ok), phase: session.ok ? 'done' : 'protocol',
         sessionOk: Boolean(session.ok), personalOk: false, businessSuccess: 0, businessErrors: [],
         nonPersonalOk: Boolean(session.nonPersonalOk),
         ...(!session.ok ? { error: session.error || session.detail || '协议登录失败', ...validationFailureFields(session) } : {}),
       };
+      if (mode === 'workspace' && result.ok) {
+        hooks.phase?.({ ...identity, phase: 'business' });
+        const target = await runTargetWorkspace(account, {
+          workspaceId,
+          onLog: onLog('business'),
+        });
+        result = {
+          ...result,
+          ok: Boolean(target.ok),
+          phase: target.ok ? 'done' : 'business',
+          businessTotal: 1,
+          businessSuccess: target.ok ? 1 : 0,
+          businessErrors: target.ok ? [] : [target.error || '指定工作区授权失败'],
+          workspaceId,
+          ...(!target.ok ? { error: target.error || '指定工作区授权失败', ...validationFailureFields(target) } : {}),
+        };
+      }
     } else {
       result = await runAllWorkspaces(account, {
         requireNonPersonal,
@@ -81,18 +103,29 @@ export async function runAllWorkspaceCodexAuth({
   flow, persistPersonal, persistBusiness, persistCookies, onPhase = () => {},
 }) {
   const result = { ok: false, phase: 'codex', sessionOk: false, personalOk: false, businessTotal: 0, businessSuccess: 0, businessErrors: [] };
+  let first;
+  let storage;
   try {
     onPhase('codex');
-    const first = await flow.run();
-    if (!first?.refresh_token) throw new Error('Codex 授权未返回 refresh_token');
-    const storage = await flow.exportCookieStorageState();
+    first = await flow.run();
+    const firstToken = typeof first?.refresh_token === 'string' ? first.refresh_token.trim() : '';
+    if (!firstToken) throw new Error('Codex 授权未返回 refresh_token');
+    result.phase = 'workspace_catalog';
+    onPhase('workspace_catalog');
+    storage = await flow.exportCookieStorageState();
     // Redirect-only grants can still have their catalog in the auth cookies.
     const catalog = flow.discoveredWorkspaces || readWorkspaceSessionPayload(JSON.parse(storage).cookies).workspaces;
-    const workspaceIds = extractBusinessWorkspaceIds({ session_json: { workspaces: catalog } });
-    const firstId = first.account_id || flow.selectedWorkspaceId || resolveWorkspaceSelection({ workspaces: catalog }, flow.workspaceSelection);
-    if (!catalog.some(workspace => String(workspace.id) === firstId)) throw new Error('授权结果不属于已发现的工作区');
-    const firstIsBusiness = workspaceIds.includes(firstId);
-    if (firstIsBusiness) {
+    if (catalog.length === 0) throw validationError('WORKSPACE_CATALOG_UNAVAILABLE', { reason: 'EMPTY_CATALOG' });
+    const { workspaces } = normalizeCatalog(catalog);
+    const returnedId = first.account_id;
+    const selectedId = flow.selectedWorkspaceId;
+    if (returnedId && selectedId && returnedId !== selectedId) throw validationError('WORKSPACE_OWNERSHIP_UNCONFIRMED');
+    const onlyPersonal = workspaces.length === 1 && workspaces[0].kind === 'personal';
+    const firstId = returnedId || selectedId || (onlyPersonal ? workspaces[0].id : '');
+    const owner = workspaces.find(workspace => workspace.id === firstId);
+    if (!owner || workspaces.some(workspace => !workspaceOwnershipKind(workspace.kind))) throw validationError('WORKSPACE_OWNERSHIP_UNCONFIRMED');
+    const workspaceIds = workspaces.filter(workspace => workspaceOwnershipKind(workspace.kind) === 'business').map(workspace => workspace.id);
+    if (owner.kind !== 'personal') {
       await persistBusiness(first, firstId);
       result.businessSuccess = 1;
     } else {
@@ -101,18 +134,31 @@ export async function runAllWorkspaceCodexAuth({
       result.personalOk = true;
     }
     await persistCookies(storage);
+    const verifiedAuthStorage = storage;
     result.businessTotal = workspaceIds.length;
+    const remainingIds = workspaceIds.filter(id => id !== firstId);
+    if (!remainingIds.length) {
+      return { ...result, ok: true, phase: 'done' };
+    }
+    const savedTokens = new Set([firstToken]);
     result.phase = 'business';
     onPhase('business');
-    flow.log(`发现 ${workspaceIds.length} 个 Business 工作区，复用本次 Codex 登录逐个授权`);
-    for (const workspaceId of workspaceIds) {
-      if (firstIsBusiness && workspaceId === firstId) continue;
+    for (const workspaceId of remainingIds) {
       try {
+        // Workspace selection can replace the auth-session cookie. Restore the
+        // verified post-login cookie set before each subsequent grant so a
+        // larger workspace catalog does not fall back into repeated password
+        // and TOTP verification.
+        await flow.restoreCookieStorageState?.(verifiedAuthStorage);
         flow.workspaceSelection = { mode: 'id', workspaceId };
         flow.forbidPhoneChallenge = true;
         flow.log(`授权 Business 工作区 ${workspaceId}`);
         const record = await measureStage('workspace', () => flow.loginCodexWithPhone({ preserveAuthSession: true }));
+        if (record?.account_id && record.account_id !== workspaceId) throw validationError('WORKSPACE_OWNERSHIP_UNCONFIRMED');
+        const token = String(record?.refresh_token || '').trim();
+        if (savedTokens.has(token)) throw validationError('WORKSPACE_CREDENTIAL_CONFLICT');
         await persistBusiness(record, workspaceId);
+        savedTokens.add(token);
         result.businessSuccess += 1;
       } catch (error) {
         requestSignal()?.throwIfAborted();
@@ -128,8 +174,24 @@ export async function runAllWorkspaceCodexAuth({
     if (!result.ok) result.error = result.businessErrors.join('；');
   } catch (error) {
     requestSignal()?.throwIfAborted();
-    result.error = error.message || String(error);
-    Object.assign(result, validationFailureFields(error));
+    const catalogMissing = result.phase === 'workspace_catalog'
+      && ['WORKSPACE_SESSION_MISSING', 'WORKSPACE_SESSION_INVALID'].includes(error?.code);
+    let failure = error;
+    if (catalogMissing) failure = validationError('WORKSPACE_CATALOG_UNAVAILABLE', { reason: error.code });
+    if (result.phase === 'workspace_catalog' && error?.code === 'WORKSPACE_PAGE_INVALID') failure = validationError('WORKSPACE_OWNERSHIP_UNCONFIRMED');
+    const ownershipUnknown = result.phase === 'workspace_catalog'
+      && ['WORKSPACE_CATALOG_UNAVAILABLE', 'WORKSPACE_OWNERSHIP_UNCONFIRMED'].includes(failure?.code);
+    if (ownershipUnknown && !flow.requireNonPersonal) {
+      try {
+        await persistPersonal(first);
+        await persistCookies(storage);
+        return { ...result, ok: true, phase: 'done', personalOk: true, workspaceOwnership: 'personal' };
+      } catch (persistError) {
+        failure = persistError;
+      }
+    }
+    result.error = failure.message || String(failure);
+    Object.assign(result, validationFailureFields(failure));
   } finally {
     await flow.dispose();
   }

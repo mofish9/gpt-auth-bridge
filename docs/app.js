@@ -49,6 +49,8 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     browserAccounts: [],
     linkedAccountKeys: [],
     browserSettings: {},
+    sub2Profiles: [],
+    activeSub2Profile: 0,
     cpaSettings: {},
     pushRetry: null,
     pushResults: [],
@@ -179,7 +181,7 @@ import { initializePoolScheduler } from './pool-scheduler.js';
   function settingsOnlyWorkspace() {
     const retained = createWorkspaceState();
     for (const key of ['format', 'cpaSettings', 'loginProxyMode', 'loginProxyLocalPort', 'loginProxyPool', 'monitorEnabled',
-      'loginSub2Loaded', 'loginSub2KeyConfigured', 'loginSub2SelectedGroupIds', 'loginSub2AvailableGroups', 'loginSub2AvailableProxies', 'loginSub2ProxyId']) {
+      'sub2Profiles', 'activeSub2Profile', 'loginSub2Loaded', 'loginSub2KeyConfigured', 'loginSub2SelectedGroupIds', 'loginSub2AvailableGroups', 'loginSub2AvailableProxies', 'loginSub2ProxyId']) {
       retained[key] = structuredClone(state[key]);
     }
     retained.browserSettings = Object.fromEntries(['protocolSettings', 'sub2apiSettings']
@@ -261,6 +263,8 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     loginAccountCount: document.querySelector("#login-account-count"),
     taskConcurrencyValue: document.querySelector("#task-concurrency-value"),
     loginWorkspaceMode: document.querySelector("#login-workspace-mode"),
+    loginTargetWorkspaceWrap: document.querySelector("#login-target-workspace-wrap"),
+    loginTargetWorkspaceId: document.querySelector("#login-target-workspace-id"),
     loginProxyMode: document.querySelector("#login-proxy-mode"),
     loginProxyLocalWrap: document.querySelector("#login-proxy-local-wrap"),
     loginProxyLocalPort: document.querySelector("#login-proxy-local-port"),
@@ -417,6 +421,44 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     return undefined;
   }
 
+  function resolveOAuthTokenBundle(record) {
+    const sources = [
+      {
+        accessToken: firstNonEmpty(record.accessToken, record.access_token),
+        refreshToken: firstNonEmpty(record.refreshToken, record.refresh_token),
+        idToken: firstNonEmpty(record.idToken, record.id_token),
+        clientId: firstNonEmpty(record.oauth_provenance?.client_id, record.clientId, record.client_id),
+      },
+      {
+        accessToken: firstNonEmpty(record.tokens?.accessToken, record.tokens?.access_token),
+        refreshToken: firstNonEmpty(record.tokens?.refreshToken, record.tokens?.refresh_token),
+        idToken: firstNonEmpty(record.tokens?.idToken, record.tokens?.id_token),
+        clientId: firstNonEmpty(record.tokens?.oauth_provenance?.client_id, record.tokens?.clientId, record.tokens?.client_id),
+      },
+      {
+        accessToken: firstNonEmpty(record.token?.accessToken, record.token?.access_token),
+        refreshToken: firstNonEmpty(record.token?.refreshToken, record.token?.refresh_token),
+        idToken: firstNonEmpty(record.token?.idToken, record.token?.id_token),
+        clientId: firstNonEmpty(record.token?.oauth_provenance?.client_id, record.token?.clientId, record.token?.client_id),
+      },
+      {
+        accessToken: firstNonEmpty(record.credentials?.accessToken, record.credentials?.access_token),
+        refreshToken: firstNonEmpty(record.credentials?.refreshToken, record.credentials?.refresh_token),
+        idToken: firstNonEmpty(record.credentials?.idToken, record.credentials?.id_token),
+        clientId: firstNonEmpty(record.credentials?.oauth_provenance?.client_id, record.credentials?.clientId, record.credentials?.client_id),
+      },
+    ];
+    const selected = sources.find(source => source.accessToken);
+    if (!selected) return {};
+    const compatible = sources.filter(source => source.accessToken === selected.accessToken);
+    return {
+      accessToken: selected.accessToken,
+      refreshToken: firstNonEmpty(...compatible.map(source => source.refreshToken)),
+      idToken: firstNonEmpty(...compatible.map(source => source.idToken)),
+      clientId: firstNonEmpty(...compatible.map(source => source.clientId)),
+    };
+  }
+
   function escapeHtml(value) {
     return String(value ?? "")
       .replace(/&/g, "&amp;")
@@ -498,6 +540,11 @@ import { initializePoolScheduler } from './pool-scheduler.js';
 
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+  }
+
+  function normalizeRfc3339Seconds(value) {
+    const normalized = normalizeTimestamp(value);
+    return normalized?.replace(/\.\d{3}Z$/, "Z");
   }
 
   function timestampFromUnixSeconds(value) {
@@ -1074,16 +1121,8 @@ import { initializePoolScheduler } from './pool-scheduler.js';
       throw new Error("session 不是 JSON 对象");
     }
 
-    const accessToken = firstNonEmpty(
-      record.accessToken,
-      record.access_token,
-      record.tokens?.accessToken,
-      record.tokens?.access_token,
-      record.token?.accessToken,
-      record.token?.access_token,
-      record.credentials?.accessToken,
-      record.credentials?.access_token,
-    );
+    const oauthTokens = resolveOAuthTokenBundle(record);
+    const accessToken = oauthTokens.accessToken;
     if (!accessToken) {
       throw new Error("缺少 accessToken");
     }
@@ -1096,24 +1135,8 @@ import { initializePoolScheduler } from './pool-scheduler.js';
       record.token?.session_token,
       record.credentials?.session_token,
     );
-    const refreshToken = firstNonEmpty(
-      record.refreshToken,
-      record.refresh_token,
-      record.tokens?.refreshToken,
-      record.tokens?.refresh_token,
-      record.token?.refreshToken,
-      record.token?.refresh_token,
-      record.credentials?.refresh_token,
-    );
-    const inputIdToken = firstNonEmpty(
-      record.idToken,
-      record.id_token,
-      record.tokens?.idToken,
-      record.tokens?.id_token,
-      record.token?.idToken,
-      record.token?.id_token,
-      record.credentials?.id_token,
-    );
+    const refreshToken = oauthTokens.refreshToken;
+    const inputIdToken = oauthTokens.idToken;
 
     const payload = parseJwtPayload(accessToken);
     const idPayload = parseJwtPayload(inputIdToken);
@@ -1121,13 +1144,32 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     const idAuth = getOpenAIAuthSection(idPayload);
     const profile = getOpenAIProfileSection(payload);
     const hasRefreshToken = Boolean(refreshToken);
-    const accessTokenExpiresAt = hasRefreshToken ? undefined : unixSecondsFromJwtExp(payload?.exp);
+    const rtClient = hasRefreshToken ? { client_id: "app_EMoamEEZ73f0CkXaXp7hrann" } : {};
+    const sub2apiClient = hasRefreshToken ? {
+      client_id: firstNonEmpty(
+        oauthTokens.clientId,
+        payload?.client_id,
+        payload?.azp,
+        "app_EMoamEEZ73f0CkXaXp7hrann",
+      ),
+    } : {};
+    const sub2apiExpiresAtEpoch = unixSecondsFromJwtExp(payload?.exp) || epochSecondsFromValue(firstNonEmpty(
+      record.expires,
+      record.expiresAt,
+      record.expired,
+      record.expires_at,
+      record.credentials?.expires_at,
+    ));
+    const accessTokenExpiresAt = hasRefreshToken ? undefined : (sub2apiExpiresAtEpoch || undefined);
     const expiresAt = hasRefreshToken ? undefined : firstNonEmpty(
       payload ? timestampFromUnixSeconds(payload.exp) : undefined,
       normalizeTimestamp(record.expires),
       normalizeTimestamp(record.expiresAt),
       normalizeTimestamp(record.expired),
       normalizeTimestamp(record.expires_at),
+    );
+    const sub2apiExpiresAt = normalizeRfc3339Seconds(
+      sub2apiExpiresAtEpoch ? timestampFromUnixSeconds(sub2apiExpiresAtEpoch) : undefined,
     );
     const email = firstNonEmpty(
       record.user?.email,
@@ -1172,6 +1214,31 @@ import { initializePoolScheduler } from './pool-scheduler.js';
       auth.chatgpt_account_id,
       idAuth.chatgpt_account_id,
     );
+    const sub2apiAccountIds = [...new Set([
+      record.account?.id,
+      record.account_id,
+      record.tokens?.accountId,
+      record.tokens?.account_id,
+      record.chatgptAccountId,
+      record.chatgpt_account_id,
+      record.meta?.chatgptAccountId,
+      record.meta?.chatgpt_account_id,
+      record.tokens?.chatgptAccountId,
+      record.tokens?.chatgpt_account_id,
+      record.providerSpecificData?.chatgptAccountId,
+      record.providerSpecificData?.chatgpt_account_id,
+      record.credentials?.chatgpt_account_id,
+      record.credentials?.account_id,
+      auth.chatgpt_account_id,
+      auth.account_id,
+      idAuth.chatgpt_account_id,
+      idAuth.account_id,
+      record.provider === "codex" ? record.id : undefined,
+    ].map(value => firstNonEmpty(value)).filter(Boolean))];
+    const sub2apiAccountId = sub2apiAccountIds[0];
+    const sub2apiValidationError = sub2apiAccountIds.length > 1
+      ? "OpenAI token account_id 不一致"
+      : "";
     const workspaceId = firstNonEmpty(
       record.account?.workspaceId,
       record.account?.workspace_id,
@@ -1207,6 +1274,19 @@ import { initializePoolScheduler } from './pool-scheduler.js';
       auth.chatgpt_plan_type,
       idAuth.chatgpt_plan_type,
     );
+    const organizationSections = [idAuth, auth];
+    const organizations = organizationSections
+      .flatMap(section => Array.isArray(section.organizations) ? section.organizations : [])
+      .filter(isPlainObject);
+    const defaultOrganization = organizations
+      .find(organization => organization.is_default === true || organization.isDefault === true);
+    const organizationId = firstNonEmpty(
+      record.credentials?.organization_id,
+      idAuth.poid,
+      auth.poid,
+      defaultOrganization?.id,
+      organizations[0]?.id,
+    );
     const exportedAt = normalizeTimestamp(options.now || new Date());
     const expiresIn = getExpiresIn(expiresAt, options.now || new Date());
     const sourceName = firstNonEmpty(options.sourceName, "pasted-json");
@@ -1228,6 +1308,7 @@ import { initializePoolScheduler } from './pool-scheduler.js';
       id_token: idToken,
       id_token_synthetic: Boolean(syntheticIdToken) || undefined,
       access_token: accessToken,
+      ...rtClient,
       refresh_token: refreshToken || "",
       session_token: sessionToken,
       last_refresh: exportedAt,
@@ -1239,6 +1320,7 @@ import { initializePoolScheduler } from './pool-scheduler.js';
       type: "codex",
       id_token: idToken,
       access_token: accessToken,
+      ...rtClient,
       refresh_token: refreshToken || "",
       account_id: accountId,
       last_refresh: exportedAt,
@@ -1258,13 +1340,14 @@ import { initializePoolScheduler } from './pool-scheduler.js';
       credentials: {
         ...pickSchedulingCredentials(record.credentials || {}),
         access_token: accessToken,
+        ...sub2apiClient,
         refresh_token: refreshToken,
         id_token: inputIdToken,
-        chatgpt_account_id: accountId,
+        chatgpt_account_id: sub2apiAccountId,
         chatgpt_user_id: userId,
         email,
-        expires_at: expiresAt,
-        expires_in: expiresIn,
+        expires_at: sub2apiExpiresAt,
+        organization_id: organizationId,
         plan_type: planType,
         model_mapping: {
           "gpt-5.5": "gpt-5.5",
@@ -1289,6 +1372,7 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     const updatedAt = normalizeTimestamp(record.updatedAt) || exportedAt;
     const nineRouter = stripUnavailable({
       accessToken,
+      ...rtClient,
       refreshToken,
       expiresAt,
       testStatus: firstNonEmpty(record.testStatus, record.test_status, "active"),
@@ -1314,6 +1398,7 @@ import { initializePoolScheduler } from './pool-scheduler.js';
       tokens: {
         id_token: idToken,
         access_token: accessToken,
+        ...rtClient,
         refresh_token: refreshToken || "",
         account_id: accountId,
       },
@@ -1324,6 +1409,7 @@ import { initializePoolScheduler } from './pool-scheduler.js';
       last_refresh: getAxonHubLastRefresh(expiresAt, options.now || new Date()),
       tokens: {
         access_token: accessToken,
+        ...rtClient,
         refresh_token: axonHubRefreshToken,
         id_token: idToken,
       },
@@ -1343,6 +1429,7 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     const codexManager = {
       tokens: {
         access_token: accessToken,
+        ...rtClient,
         refresh_token: refreshToken || "",
         id_token: inputIdToken || "",
         ...codexManagerTokenHints,
@@ -1364,14 +1451,24 @@ import { initializePoolScheduler } from './pool-scheduler.js';
       axonHub,
       codexManager,
       sub2apiAccount,
+      sub2apiValidationError,
     };
   }
 
   function buildSub2apiDocument(converted, now = new Date()) {
+    const accounts = converted.map((item, index) => {
+      if (item.sub2apiValidationError) {
+        throw new Error(`第 ${index + 1} 个 Sub2API 账号：${item.sub2apiValidationError}`);
+      }
+      const account = applySub2apiOutputConfig(item.sub2apiAccount);
+      return account;
+    });
     return {
+      type: "sub2api-data",
+      version: 1,
       exported_at: normalizeTimestamp(now),
       proxies: [],
-      accounts: converted.map((item) => applySub2apiOutputConfig(item.sub2apiAccount)),
+      accounts,
     };
   }
 
@@ -1630,6 +1727,10 @@ import { initializePoolScheduler } from './pool-scheduler.js';
      // fallback classification says that window may be absent.
      const formatWindow = (window, unavailable = false) => unavailable && !window ? "不适用" : (window?.usedPercent == null ? "未知" : `${window.usedPercent}%${window.resetAfterSeconds != null ? `（${formatDuration(window.resetAfterSeconds)} 后）` : ""}`);
      const usage = result?.usage || item.usage;
+     const businessOffer = result?.businessOffer;
+     const businessOfferTitle = businessOffer?.monthlyAmount != null
+       ? `Business 月付金额：${businessOffer.monthlyAmount}${businessOffer?.currency ? ` ${businessOffer.currency}` : ''}${businessOffer?.country ? `；代理出口：${businessOffer.country}` : ''}`
+       : businessOffer?.error || '尚未检测';
 
      return `<tr>
        <td><div class="cell-clip" title="${escapeHtml(item.name)}">${escapeHtml(item.name || "-")}</div></td>
@@ -1637,15 +1738,16 @@ import { initializePoolScheduler } from './pool-scheduler.js';
        <td><div class="cell-clip" title="${escapeHtml(status + logoutText)}">${escapeHtml(status + logoutText)}</div></td>
        <td>${escapeHtml(formatWindow(usage?.fiveHour, planHasNoFiveHourWindow(usage?.planType)))}</td>
        <td>${escapeHtml(formatWindow(usage?.sevenDay))}</td>
+       <td>${Number.isSafeInteger(result?.resetCreditCount) && result.resetCreditCount >= 0 ? result.resetCreditCount : "未知"}</td>
+       <td title="${escapeHtml(businessOfferTitle)}">${businessOffer?.eligible === true ? '有资格' : businessOffer?.eligible === false ? '无资格' : '未知'}</td>
        <td title="${escapeHtml(result?.devicesError || '当前登录设备列表中的设备数量')}"><button type="button" class="device-count" data-device-index="${escapeHtml(String(result?.index ?? ""))}" aria-label="查看 ${escapeHtml(item.name || item.email || '账号')} 的在线设备详情">${Number.isInteger(result?.deviceCount) && result.deviceCount >= 0 ? result.deviceCount : '未知'}</button></td>
-       <td title="${escapeHtml(result?.trial?.error || [result?.trial?.reason, result?.trial?.warning].filter(Boolean).join('；') || '尚未检测')}">${result?.trial?.eligible === true ? '有资格' : result?.trial?.eligible === false ? '无资格' : '未知'}${result?.trial?.country ? `（${escapeHtml(result.trial.country)}）` : ''}</td>
      </tr>`;
    }
 
   function renderHealth() {
     if (state.format === "sub2api-tools") {
       if (!toolHealthComplete()) {
-         elements.healthBody.innerHTML = '<tr><td colspan="7" class="empty">等待测活。</td></tr>';
+        elements.healthBody.innerHTML = '<tr><td colspan="8" class="empty">等待测活。</td></tr>';
         return;
       }
       const show200 = elements.healthFilter.value !== "non200";
@@ -1660,12 +1762,12 @@ import { initializePoolScheduler } from './pool-scheduler.js';
         name: record.account?.name,
         email: record.account?.credentials?.email || record.account?.extra?.email,
         sourceName: "sub2api",
-       }, { ...result, usage: recordUsage(record, result) }, state.logoutResults.find((item) => item.index === result?.index))).join("") || `<tr><td colspan="7" class="empty">没有符合当前筛选的账号。</td></tr>`;
+      }, { ...result, usage: recordUsage(record, result) }, state.logoutResults.find((item) => item.index === result?.index))).join("") || `<tr><td colspan="8" class="empty">没有符合当前筛选的账号。</td></tr>`;
       return;
     }
     const complete = healthComplete();
     if (!complete) {
-       elements.healthBody.innerHTML = '<tr><td colspan="7" class="empty">等待测活。</td></tr>';
+      elements.healthBody.innerHTML = '<tr><td colspan="8" class="empty">等待测活。</td></tr>';
       return;
     }
     const show200 = elements.healthFilter.value !== "non200";
@@ -1674,7 +1776,7 @@ import { initializePoolScheduler } from './pool-scheduler.js';
       .filter(({ item, result }) => !skipFreeConverted(item) && (show200 ? result?.status === 200 : result?.status !== 200));
     elements.healthBody.innerHTML = filtered
       .map(({ item, result }) => healthRow(item, result, state.logoutResults.find((logout) => logout.index === result?.index)))
-       .join("") || `<tr><td colspan="7" class="empty">没有${show200 ? " HTTP 200" : "非 200"}账号。</td></tr>`;
+      .join("") || `<tr><td colspan="8" class="empty">没有${show200 ? " HTTP 200" : "非 200"}账号。</td></tr>`;
   }
 
   async function readJsonResponse(response) {
@@ -1794,7 +1896,7 @@ import { initializePoolScheduler } from './pool-scheduler.js';
       const response = await pageFetch('/api/session-health', {
         method: 'POST', signal: controller.signal, credentials: 'same-origin',
         headers: loginProxyHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ includeUsage: true, includeDevices: true, includeTrial: true, concurrency, accounts }),
+        body: JSON.stringify({ includeUsage: true, includeResetCredits: true, includeDevices: true, includeBusinessOffer: true, concurrency, accounts }),
       });
       const payload = await readJsonResponse(response);
       if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
@@ -2460,11 +2562,14 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     }
   }
 
-  const LOGIN_STAGES = ["连接 Codex", "输入账号", "验证密码", "验证 2FA", "获取首个 RT", "授权工作区", "完成"];
+  const LOGIN_STAGES = ["连接 Codex", "输入账号", "验证密码", "验证 2FA", "获取首个 RT", "核对与授权工作区", "完成"];
   const SESSION_LOGIN_STAGES = ["连接 ChatGPT", "输入账号", "验证密码", "验证 2FA", "获取 Session"];
+  const TARGET_WORKSPACE_STAGES = ["连接 ChatGPT", "输入账号", "验证密码", "验证 2FA", "获取 Session", "加入并授权工作区", "完成"];
   const ACCOUNT_ACTION_STAGES = ["准备账号操作", "输入账号", "验证密码", "验证 2FA", "建立会话", "处理工作区", "完成"];
   function loginStagesForMode(mode) {
-    return mode === 'session' ? SESSION_LOGIN_STAGES : mode === 'action' ? ACCOUNT_ACTION_STAGES : LOGIN_STAGES;
+    return mode === 'session' ? SESSION_LOGIN_STAGES
+      : mode === 'workspace' ? TARGET_WORKSPACE_STAGES
+        : mode === 'action' ? ACCOUNT_ACTION_STAGES : LOGIN_STAGES;
   }
   // DOM references stay outside the persisted browser state.
   const loginProgressNodes = new Map();
@@ -2534,8 +2639,8 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     if (/交换.*(?:code|token)|转为?\s*RT|RT\s*(?:完成|成功|已获取|已就绪)/i.test(text)) return phase === 'codex' ? 4 : 6;
     if (/Business|workspace|工作区/i.test(text)) return phase === 'codex' ? 4 : 5;
     if (/登录完成|登录成功|Session\s*(?:已获取|已入库|有效)|accessToken/i.test(text)) return 4;
-    if (/提交\s*(?:TOTP|2FA)|2FA\/MFA|MFA\s*(?:验证|挑战)|输入\s*2FA/i.test(text)) return 3;
-    if (/提交账号密码|PasswordVerify|输入密码/i.test(text)) return 2;
+    if (/提交\s*(?:TOTP|2FA)|准备\s*2FA\s*验证|2FA\/MFA|MFA\s*(?:验证|挑战)|输入\s*2FA/i.test(text)) return 3;
+    if (/提交账号密码|准备密码验证|PasswordVerify|输入密码/i.test(text)) return 2;
     if (/提交登录邮箱|提交注册邮箱|输入账号|输入邮箱/i.test(text)) return 1;
     if (/打开官网|开始.*(?:登录|转换)|OAuth|authorize|ChatGPT Web/i.test(text)) return 0;
     return fallback;
@@ -2617,14 +2722,37 @@ import { initializePoolScheduler } from './pool-scheduler.js';
   }
 
   function getLoginWorkspaceMode() {
-    return elements.loginWorkspaceMode.querySelector('input[name="login-workspace-mode"]:checked')?.value === "session" ? "session" : "all";
+    const mode = elements.loginWorkspaceMode.querySelector('input[name="login-workspace-mode"]:checked')?.value;
+    return ['session', 'workspace'].includes(mode) ? mode : 'all';
+  }
+
+  function getTargetWorkspaceId({ required = false } = {}) {
+    const workspaceId = String(elements.loginTargetWorkspaceId?.value || '').trim();
+    if (required && !workspaceId) {
+      elements.loginTargetWorkspaceId?.focus();
+      throw new Error('请输入要加入的工作区 ID');
+    }
+    return workspaceId;
+  }
+
+  function syncTargetWorkspaceControl() {
+    const selected = getLoginWorkspaceMode() === 'workspace';
+    elements.loginTargetWorkspaceWrap?.classList.toggle('hidden', !selected);
+    if (elements.loginTargetWorkspaceId) {
+      elements.loginTargetWorkspaceId.required = selected;
+      elements.loginTargetWorkspaceId.disabled = !selected;
+    }
   }
 
   function updateLoginExportActions() {
-    document.querySelector('#login-mode-description').textContent = (getLoginWorkspaceMode() === 'session'
+    const mode = getLoginWorkspaceMode();
+    syncTargetWorkspaceControl();
+    document.querySelector('#login-mode-description').textContent = mode === 'session'
       ? '登录 ChatGPT Web 并获取 Session，完成后结束。'
-      : '直接使用 Codex OAuth 验证账号、密码和 2FA，复用本次登录获取全部可用工作区 RT。')
-      + (elements.loginRequireNonPersonal.checked ? ' 仅选择非个人工作区，未获取到时自动重新登录，最多尝试三次。' : ' 没有个人工作区时直接使用其他工作区。');
+      : mode === 'workspace'
+        ? '登录 ChatGPT Web 后，使用输入的工作区 ID 加入并授权该工作区，保存对应 Business RT。'
+        : '直接使用 Codex OAuth 验证账号、密码和 2FA，复用本次登录获取全部可用工作区 RT。'
+          + (elements.loginRequireNonPersonal.checked ? ' 仅选择非个人工作区，未获取到时自动重新登录，最多尝试三次。' : ' 没有个人工作区时直接使用其他工作区。');
     for (const [key, button, label] of [
       ['selfLeave', elements.selfLeaveWorkspaces, '自踢'],
       ['logoutAll', elements.protocolLogoutAll, '退出全部会话'],
@@ -2635,9 +2763,9 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     const retryCount = Number(state.loginRetry?.ids?.length || 0);
     elements.startProtocolLogin.textContent = retryCount
       ? `重试失败账号 (${retryCount})`
-      : (getLoginWorkspaceMode() === "session" ? "开始协议登录" : "开始获取全部 RT");
+      : mode === "session" ? "开始协议登录" : mode === 'workspace' ? '开始加入工作区' : "开始获取全部 RT";
     elements.exportLoginPersonal.disabled = state.loginPersonalIds.length === 0;
-    elements.exportLoginBusiness.disabled = state.loginBusinessIds.length === 0 || getLoginWorkspaceMode() !== "all";
+    elements.exportLoginBusiness.disabled = state.loginBusinessIds.length === 0 || mode === "session";
     updatePushControls();
   }
 
@@ -2652,10 +2780,11 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     persistBrowserWorkspace();
   }
 
-  function pendingLoginRetry(lines, workspaceMode) {
+  function pendingLoginRetry(lines, workspaceMode, workspaceId = '') {
     const retry = state.loginRetry;
     if (!retry || !Array.isArray(retry.ids) || !retry.ids.length) return null;
-    if (retry.workspaceMode !== workspaceMode || Boolean(retry.requireNonPersonal) !== elements.loginRequireNonPersonal.checked) {
+    if (retry.workspaceMode !== workspaceMode || String(retry.workspaceId || '') !== workspaceId
+      || Boolean(retry.requireNonPersonal) !== elements.loginRequireNonPersonal.checked) {
       clearLoginRetry();
       return null;
     }
@@ -2676,18 +2805,18 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     return { ...retry, accounts, ids };
   }
 
-  function setLoginRetry(results, lines, workspaceMode) {
+  function setLoginRetry(results, lines, workspaceMode, workspaceId = '') {
     const failed = (Array.isArray(results) ? results : [])
       .filter(item => isRetryableLoginFailure(item))
       .map(item => ({ id: String(item.id), email: String(item.email || '').trim() }))
       .filter((item, index, rows) => rows.findIndex(other => other.id === item.id) === index);
     state.loginRetry = failed.length
-      ? { ids: failed.map(item => item.id), accounts: failed, workspaceMode, requireNonPersonal: elements.loginRequireNonPersonal.checked, inputEmails: loginInputIdentity(lines) }
+      ? { ids: failed.map(item => item.id), accounts: failed, workspaceMode, workspaceId, requireNonPersonal: elements.loginRequireNonPersonal.checked, inputEmails: loginInputIdentity(lines) }
       : null;
     updateLoginExportActions();
   }
 
-  function setLoginRetryFromProgress(lines, workspaceMode) {
+  function setLoginRetryFromProgress(lines, workspaceMode, workspaceId = '') {
     const failed = [...state.loginProgress.values()]
       .filter(record => record.id && record.status === 'error' && isRetryableLoginFailure({
         id: record.id,
@@ -2697,7 +2826,7 @@ import { initializePoolScheduler } from './pool-scheduler.js';
       .map(record => ({ id: String(record.id), email: String(record.email || '').trim() }))
       .filter((item, index, rows) => rows.findIndex(other => other.id === item.id) === index);
     state.loginRetry = failed.length
-      ? { ids: failed.map(item => item.id), accounts: failed, workspaceMode, inputEmails: loginInputIdentity(lines) }
+      ? { ids: failed.map(item => item.id), accounts: failed, workspaceMode, workspaceId, requireNonPersonal: elements.loginRequireNonPersonal.checked, inputEmails: loginInputIdentity(lines) }
       : null;
     updateLoginExportActions();
   }
@@ -3113,6 +3242,9 @@ import { initializePoolScheduler } from './pool-scheduler.js';
   }
 
   function requirePushOperationSettings(operation, settings, target) {
+    if (target === 'sub2api' && (operation.sub2Profile ?? 0) !== state.activeSub2Profile) {
+      throw new Error('请切换回该推送记录使用的 Sub2API 配置');
+    }
     if (operation.target !== target || operation.baseUrl !== settings.baseUrl
       || JSON.stringify(operation.groupIds) !== JSON.stringify(settings.groupIds)
       || String(operation.proxyId || '') !== String(settings.proxyId || '')) {
@@ -3174,6 +3306,7 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     let operation;
     let items = [];
     let submitted = false;
+    const sub2Profile = state.activeSub2Profile;
     try {
       const settings = pushSettings(target);
       if (target === 'sub2api' && !retry && !signal) {
@@ -3216,6 +3349,7 @@ import { initializePoolScheduler } from './pool-scheduler.js';
         }
         operation = {
           operationId: crypto.randomUUID(), target, baseUrl: settings.baseUrl,
+          ...(target === 'sub2api' ? { sub2Profile } : {}),
           groupIds: settings.groupIds, proxyId: settings.proxyId || '', upsert, recoverState,
           startedAt: Date.now(), updatedAt: Date.now(),
           items: accounts.map((account, index) => ({ itemId: String(index), account: structuredClone(account),
@@ -3836,24 +3970,48 @@ import { initializePoolScheduler } from './pool-scheduler.js';
 
   function fillLoginSub2Config(settings = {}) {
     elements.loginSub2BaseUrl.value = settings.baseUrl || "";
-    elements.loginSub2AdminKey.value = state.browserSettings.sub2apiSettings?.adminApiKey || "";
+    elements.loginSub2AdminKey.value = settings.adminApiKey || "";
     state.loginSub2KeyConfigured = Boolean(elements.loginSub2AdminKey.value) || settings.keyConfigured === true;
     state.loginSub2SelectedGroupIds = (settings.groupIds || []).map(Number).filter(Number.isFinite);
-    setSub2apiAccountConfig(settings);
+    setSub2apiAccountConfig(state.browserSettings.sub2apiSettings);
     elements.loginSub2UseProxy.checked = settings.useProxy === true || settings.proxyEnabled === true;
     state.loginSub2ProxyId = String(settings.proxyId ?? settings.proxy_id ?? '');
     renderLoginSub2Proxies();
     renderLoginSub2Groups();
   }
 
+  const sub2ProfileSelect = document.querySelector('#login-sub2-profile');
+  let sub2ConnectionRevision = 0;
+
+  function showSub2Profile(index) {
+    sub2ConnectionRevision++;
+    elements.loadLoginSub2Groups.disabled = false;
+    elements.loginSub2AdminKey.type = 'password';
+    elements.toggleLoginSub2Key.textContent = '显示';
+    const profile = state.sub2Profiles[index];
+    const settings = index === state.activeSub2Profile ? state.browserSettings.sub2apiSettings : profile?.settings;
+    state.loginSub2AvailableGroups = profile?.groups || [];
+    state.loginSub2AvailableProxies = profile?.proxies || [];
+    fillLoginSub2Config(settings);
+  }
+
   async function loadLoginSub2Config() {
-    fillLoginSub2Config(state.browserSettings.sub2apiSettings || {});
+    const settings = state.browserSettings.sub2apiSettings || {};
+    if (!state.sub2Profiles.length && settings.baseUrl) {
+      state.sub2Profiles.push({ settings: { ...settings }, groups: state.loginSub2AvailableGroups, proxies: state.loginSub2AvailableProxies });
+    }
+    sub2ProfileSelect.innerHTML = state.sub2Profiles.map((profile, index) =>
+      `<option value="${index}">配置 ${index + 1} · ${escapeHtml(profile.settings.baseUrl || '未设置地址')}${index === state.activeSub2Profile ? '（当前）' : ''}</option>`
+    ).join('') + `<option value="${state.sub2Profiles.length}">＋ 新增配置</option>`;
+    sub2ProfileSelect.value = String(state.activeSub2Profile);
+    showSub2Profile(state.activeSub2Profile);
     state.loginSub2Loaded = true;
     setStatus(elements.loginSub2Status, state.loginSub2KeyConfigured ? '已读取此浏览器的加密配置。' : '请填写地址、Admin Key 并读取分组。');
   }
 
   async function loadLoginSub2Groups({ silent = false } = {}) {
     const isCurrent = workspaceTaskIsCurrent();
+    const revision = sub2ConnectionRevision;
     const baseUrl = elements.loginSub2BaseUrl.value.trim();
     const adminApiKey = elements.loginSub2AdminKey.value.trim();
     if (!baseUrl || (!adminApiKey && !state.loginSub2KeyConfigured)) {
@@ -3864,15 +4022,19 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     try {
       const data = await remotePushRequest("sub2api/groups", { settings: { baseUrl, adminApiKey } });
       requireCurrentWorkspace(isCurrent);
+      if (revision !== sub2ConnectionRevision) return;
       renderLoginSub2Groups(data.groups || []);
       setStatus(elements.loginSub2Status, `已读取 ${data.groups?.length || 0} 个分组。`, "ok");
+    } catch (error) {
+      if (revision === sub2ConnectionRevision) throw error;
     } finally {
-      if (isCurrent()) elements.loadLoginSub2Groups.disabled = false;
+      if (isCurrent() && revision === sub2ConnectionRevision) elements.loadLoginSub2Groups.disabled = false;
     }
   }
 
   async function loadLoginSub2Proxies({ silent = false } = {}) {
     const isCurrent = workspaceTaskIsCurrent();
+    const revision = sub2ConnectionRevision;
     const baseUrl = elements.loginSub2BaseUrl.value.trim();
     const adminApiKey = elements.loginSub2AdminKey.value.trim();
     if (!baseUrl || (!adminApiKey && !state.loginSub2KeyConfigured)) {
@@ -3882,10 +4044,11 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     try {
       const data = await remotePushRequest("sub2api/proxies", { settings: { baseUrl, adminApiKey } });
       requireCurrentWorkspace(isCurrent);
+      if (revision !== sub2ConnectionRevision) return;
       renderLoginSub2Proxies(data.proxies || []);
     } catch (error) {
+      if (!isCurrent() || revision !== sub2ConnectionRevision) return;
       if (!silent) throw error;
-      renderLoginSub2Proxies([]);
     }
   }
 
@@ -3895,8 +4058,12 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     try {
       const settings = loginSub2ConfigPayload();
       Object.assign(settings, normalizeSchedulingSettings(settings, state.browserSettings.sub2apiSettings));
+      const index = Number(sub2ProfileSelect.value);
       const hasConnection = Boolean(settings.baseUrl || settings.adminApiKey || settings.groupIds.length || settings.useProxy || settings.proxyId);
-      if (hasConnection) {
+      if (!hasConnection && state.sub2Profiles.length && !state.sub2Profiles[index]) {
+        throw new Error('新增配置需要填写服务地址、Admin Key 并选择推送分组');
+      }
+      if (hasConnection || state.sub2Profiles[index]) {
         settings.baseUrl = normalizePushAddress(settings.baseUrl, 'sub2api');
         if (!settings.adminApiKey || !settings.groupIds.length) throw new Error('请填写 Admin Key 并选择至少一个推送分组');
         if (settings.useProxy && !settings.proxyId) throw new Error('请选择要使用的 Sub2API 代理');
@@ -3905,8 +4072,14 @@ import { initializePoolScheduler } from './pool-scheduler.js';
         if (!Number.isInteger(value) || value < 1 || value > max) throw new Error(`${name}必须是 1–${max} 的整数`);
       }
       state.browserSettings.sub2apiSettings = settings;
+      if (hasConnection) {
+        const { baseUrl, adminApiKey, groupIds, useProxy, proxyId } = settings;
+        state.sub2Profiles[index] = { settings: { baseUrl, adminApiKey, groupIds, useProxy, proxyId },
+          groups: state.loginSub2AvailableGroups, proxies: state.loginSub2AvailableProxies };
+        state.activeSub2Profile = index;
+      }
       state.loginSub2ProxyId = settings.proxyId;
-      fillLoginSub2Config(settings);
+      await loadLoginSub2Config();
       updateOutput();
       await persistBrowserWorkspace(true, true);
       requireCurrentWorkspace(isCurrent);
@@ -3983,7 +4156,7 @@ import { initializePoolScheduler } from './pool-scheduler.js';
         ? `使用本地代理 127.0.0.1:${elements.loginProxyLocalPort.value || "7890"}，协议登录将按账号固定使用。`
         : pool
         ? (elements.loginProxyPool.value.trim() ? "已配置浏览器代理池，协议登录将按账号固定一个代理。" : "代理池为空，协议登录将直连。")
-        : "当前使用直连。";
+        : "使用服务器默认出口：已配置代理时走代理，未配置时直连。";
     }
   }
 
@@ -4369,13 +4542,16 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     elements.exportLoginBusiness.disabled = true;
     let retryInputLines = [];
     let retryWorkspaceMode = "all";
+    let retryWorkspaceId = "";
     try {
       const inputLines = parseLoginAccounts(elements.loginAccounts.value);
       const concurrency = selectedTaskConcurrency();
       const workspaceMode = getLoginWorkspaceMode();
+      const workspaceId = getTargetWorkspaceId({ required: workspaceMode === 'workspace' });
       retryInputLines = inputLines;
       retryWorkspaceMode = workspaceMode;
-      const retry = pendingLoginRetry(inputLines, workspaceMode);
+      retryWorkspaceId = workspaceId;
+      const retry = pendingLoginRetry(inputLines, workspaceMode, workspaceId);
       const lines = retry
         ? retry.accounts.map(item => inputLines.find(line => loginAccountEmail(line).toLowerCase() === String(item.email || '').toLowerCase()) || item.email)
         : inputLines;
@@ -4413,11 +4589,14 @@ import { initializePoolScheduler } from './pool-scheduler.js';
         record.id = String(row.id || row.account?.id || "");
         appendLoginProgress(record, "账号已导入，等待并发队列调度", { stage: 0, status: "waiting" });
       });
-      setStatus(elements.loginStatus, `正在${workspaceMode === "session" ? "协议登录" : "获取全部工作区 RT"} ${lines.length} 个账号，并发 ${concurrency}...`);
+      const operationLabel = workspaceMode === "session" ? "协议登录"
+        : workspaceMode === 'workspace' ? `加入工作区 ${workspaceId}` : "获取全部工作区 RT";
+      setStatus(elements.loginStatus, `正在${operationLabel}，共 ${lines.length} 个账号，并发 ${concurrency}...`);
       const pipeline = await loginIcloudStream("/api/v2/accounts/protocol-login-pipeline", {
         ids,
         concurrency,
         workspaceMode,
+        ...(workspaceMode === 'workspace' ? { workspaceId } : {}),
         requireNonPersonal: elements.loginRequireNonPersonal.checked,
         ...selectedLoginProxyNetwork(),
       }, (name, data) => {
@@ -4427,9 +4606,11 @@ import { initializePoolScheduler } from './pool-scheduler.js';
         if (name === "account_start") {
           appendLoginProgress(record, "准备检测代理连通性", { stage: 0, status: "running", time: data.time });
         } else if (name === "account_phase") {
-          const stage = data.phase === "business" ? 5 : 0;
-          const message = data.phase === "business" ? "逐个授权已加入的工作区" : "准备检测代理连通性";
-          appendLoginProgress(record, message, { stage, status: "running", time: data.time });
+          if (data.phase === "workspace_catalog") {
+            appendLoginProgress(record, "已收到首个 RT，正在核对工作区归属", { stage: 5, status: "running", time: data.time });
+          } else if (data.phase === "business") {
+            appendLoginProgress(record, "逐个授权已加入的工作区", { stage: 5, status: "running", time: data.time });
+          }
         } else if (name === "account_log") {
           appendLoginProgress(record, data.msg || data.error, {
             stage: data.phase === "business" ? 5 : inferLoginStage(data.msg || data.error, record?.stage || 0, data.phase),
@@ -4442,7 +4623,10 @@ import { initializePoolScheduler } from './pool-scheduler.js';
           if (data.ok) {
             const doneText = workspaceMode === "session"
               ? "协议登录完成，Session 已就绪"
-              : `RT 已就绪：个人 ${data.personalOk ? 1 : 0} 个，工作区 ${data.businessSuccess || 0} 个`;
+              : workspaceMode === 'workspace'
+                ? `已加入并授权工作区 ${workspaceId}`
+              : data.personalOk && !data.businessSuccess ? "个人工作区 RT 已保存"
+                : `RT 已就绪：个人 ${data.personalOk ? 1 : 0} 个，非个人工作区 ${data.businessSuccess || 0} 个`;
             appendLoginProgress(record, doneText, { stage: workspaceMode === "session" ? 4 : 6, status: "success" });
           } else {
             const hint = validationFailureHint(data);
@@ -4464,7 +4648,7 @@ import { initializePoolScheduler } from './pool-scheduler.js';
       state.loginBusinessIds = [...new Set([...previousBusinessIds, ...results.filter((item) => Number(item.businessSuccess) > 0).map((item) => String(item.id))])];
       state.loginLastIds = [...new Set([...previousLastIds, ...successful.map((item) => String(item.id))])];
       state.loginLastRtKind = workspaceMode;
-      setLoginRetry(results, inputLines, workspaceMode);
+      setLoginRetry(results, inputLines, workspaceMode, workspaceId);
       elements.exportLoginSessions.disabled = state.loginSessionIds.length === 0;
       updateLoginExportActions();
       const exportIds = pipelineRtIds(results);
@@ -4493,7 +4677,7 @@ import { initializePoolScheduler } from './pool-scheduler.js';
       Array.from(state.loginProgress.values()).filter((record) => record.status === "waiting" || record.status === "running").forEach((record) => {
         appendLoginProgress(record, `服务连接中断：${message}`, { status: "error", level: "error" });
       });
-      setLoginRetryFromProgress(retryInputLines, retryWorkspaceMode);
+      setLoginRetryFromProgress(retryInputLines, retryWorkspaceMode, retryWorkspaceId);
       if (/手机号|手机|验证码|otp|phone|mfa|2fa/i.test(message)) showLoginModal(message);
       setStatus(elements.loginStatus, message, "error");
     } finally {
@@ -4951,9 +5135,14 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     void copySavedAccountField(button.dataset.savedAccountId, button.dataset.savedCopyKind);
   });
   elements.loginWorkspaceMode?.addEventListener("change", () => {
-    if (state.loginRetry && state.loginRetry.workspaceMode !== getLoginWorkspaceMode()) clearLoginRetry();
+    if (state.loginRetry && (state.loginRetry.workspaceMode !== getLoginWorkspaceMode()
+      || String(state.loginRetry.workspaceId || '') !== getTargetWorkspaceId())) clearLoginRetry();
     updateLoginExportActions();
     updateLoginStageRail([...state.loginProgress.values()]);
+  });
+  elements.loginTargetWorkspaceId?.addEventListener('input', () => {
+    if (state.loginRetry && String(state.loginRetry.workspaceId || '') !== getTargetWorkspaceId()) clearLoginRetry();
+    updateLoginExportActions();
   });
   elements.loginProxyMode?.addEventListener("change", () => selectedLoginProxyNetwork());
   elements.loginProxyLocalPort?.addEventListener("input", () => selectedLoginProxyNetwork());
@@ -5096,6 +5285,9 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     event.currentTarget.textContent = reveal ? '隐藏' : '显示';
   });
   for (const input of [elements.loginSub2BaseUrl, elements.loginSub2AdminKey]) input.addEventListener('input', () => {
+    sub2ConnectionRevision++;
+    elements.loadLoginSub2Groups.disabled = false;
+    state.loginSub2ProxyId = '';
     state.loginSub2SelectedGroupIds = [];
     state.loginSub2AvailableGroups = [];
     state.loginSub2AvailableProxies = [];
@@ -5103,6 +5295,12 @@ import { initializePoolScheduler } from './pool-scheduler.js';
     renderLoginSub2Groups();
     renderLoginSub2Proxies();
   });
+  sub2ProfileSelect.addEventListener('change', () => {
+    showSub2Profile(Number(sub2ProfileSelect.value));
+    setStatus(elements.loginSub2Status, '保存配置后，后续推送将使用此目标。');
+    if (elements.loginSub2UseProxy.checked) void loadLoginSub2Proxies({ silent: true });
+  });
+  elements.loginSub2Proxy.addEventListener('change', () => { state.loginSub2ProxyId = elements.loginSub2Proxy.value; });
   elements.loginSub2UseProxy?.addEventListener('change', () => {
     renderLoginSub2Proxies();
     if (elements.loginSub2UseProxy.checked) void loadLoginSub2Proxies({ silent: true });

@@ -18,6 +18,8 @@ import {
   resolveAccountLoginMethod as defaultResolveAccountLoginMethod,
 } from '../../../domain/accounts/account-domain.js';
 import { resolveOpenAiAccountPassword as defaultResolveOpenAiAccountPassword } from '../auth-records.js';
+import { validationError } from '../../../../lib/validation-error.js';
+import { readAuthWorkspacePayload } from '../../../../lib/workspace-page.js';
 
 /** Request-owned operations. Configuration and repositories are supplied by the composition root. */
 export function createLoginChallengeMethods({
@@ -38,6 +40,15 @@ export function createLoginChallengeMethods({
   resolveOpenAiAccountPassword = defaultResolveOpenAiAccountPassword,
 } = {}) {
   return {
+    authResponseResult(payload, redirectUrl = '') {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw validationError('AUTH_CONTINUATION_FAILED');
+      this.authResponseWorkspaces = readAuthWorkspacePayload(payload);
+      const pageType = String(payload?.page?.type || '');
+      const next = redirectUrl || payload.continue_url
+        || (pageType === 'external_url' ? payload.page?.payload?.url : '');
+      return { continueUrl: normalizeAuthContinueUrl(next), pageType, payload };
+    },
+
     prepareLoginUrl(prompt = 'login', { useLoginHint = true } = {}) {
       const pkce = generateOpenAIPkce();
       this.state = pkce.state;
@@ -58,6 +69,43 @@ export function createLoginChallengeMethods({
     assertPasswordTotpCredentials() {
       const issue = protocolLoginCredentialIssue(this.account);
       if (issue) throw Object.assign(new Error(issue), { code: 'LOGIN_CREDENTIALS_MISSING' });
+    },
+
+    isEmailCodeChallenge({ continueUrl = '', pageType = '', payload } = {}) {
+      let path = '';
+      if (continueUrl) {
+        try {
+          const parsed = new URL(continueUrl, AUTH_BASE_URL);
+          if (parsed.origin !== AUTH_BASE_URL) return false;
+          path = parsed.pathname.replace(/\/$/, '').toLowerCase();
+        } catch { return false; }
+      }
+      const page = String(pageType || payload?.page?.type || '').toLowerCase();
+      return ['email_otp_verification', 'email_verification', 'email_otp', 'login_email_otp'].includes(page)
+        || /^\/(?:log-in\/)?(?:email-verification|email-otp)$/.test(path);
+    },
+
+    async preferPasswordLoginStep(result = {}) {
+      if (!this.isEmailCodeChallenge(result)) return result;
+      this.assertPasswordTotpCredentials();
+      if (this.emailPasswordSwitchAttempted || this.passwordSubmitted || this.totpSubmitted) {
+        throw validationError('EMAIL_VERIFICATION_REQUIRED');
+      }
+      this.emailPasswordSwitchAttempted = true;
+      this.log('遇到邮箱验证码，尝试切换为密码登录');
+      // Visit the existing password route with the same transport and cookies.
+      // Only continue if the upstream accepts that route; never submit an email code.
+      const { url } = await openOAuthPage((address, init) => {
+        if (new URL(address).origin !== AUTH_BASE_URL) throw new Error('密码登录切换跳转到非预期域名');
+        return this.fetch(address, init);
+      }, `${AUTH_BASE_URL}/log-in/password`, {
+        headers: this.browserHeaders({ accept: 'text/html,application/xhtml+xml,*/*',
+          referer: result.continueUrl || `${AUTH_BASE_URL}/log-in` }),
+      });
+      if (new URL(url).origin !== AUTH_BASE_URL || this.pathOf(url) !== '/log-in/password') {
+        throw validationError('EMAIL_VERIFICATION_REQUIRED');
+      }
+      return { continueUrl: url, pageType: 'login_password' };
     },
 
     assertSupportedAuthStep({ continueUrl = '' } = {}) {
@@ -117,6 +165,8 @@ export function createLoginChallengeMethods({
     async startOAuthSession({ useLoginHint = true, prompt = 'login' } = {}) {
       await this.ensureProxyConnectivity();
       const oauthUrl = this.prepareLoginUrl(prompt, { useLoginHint });
+      this.authContinuation = { phase: 'codex', url: oauthUrl, recoveryAttempted: false };
+      this.authResponseWorkspaces = null;
       const { url: landedUrl } = await openOAuthPage(this.fetch, oauthUrl, {
         callbackUrl: OPENAI_CODEX_REDIRECT_URI,
         headers: this.browserHeaders({
@@ -167,17 +217,15 @@ export function createLoginChallengeMethods({
         const preview = String(raw || '').trim().slice(0, 200);
         throw new Error(`AuthorizeContinue响应不是JSON: ${preview || (error instanceof Error ? error.message : String(error))}`);
       }
-      return {
-        continueUrl: normalizeAuthContinueUrl(payload.continue_url),
-        pageType: String(payload?.page?.type || ''),
-        payload,
-      };
+      return this.authResponseResult(payload);
     },
 
     async passwordVerify() {
       const password = resolveOpenAiAccountPassword(this.account);
       if (!password) throw new Error('账号缺少 OpenAI 密码，无法完成密码登录');
       const sentinelToken = await this.fetchSentinelToken('password_verify');
+      this.log('辅助验证完成，提交账号密码');
+      this.passwordSubmitted = true;
       const response = await this.fetch(AUTH_PASSWORD_VERIFY_URL, {
         method: 'POST',
         headers: this.browserHeaders({
@@ -191,11 +239,8 @@ export function createLoginChallengeMethods({
       });
       if (!response.ok) throw new Error(`PasswordVerify请求失败: ${await this.formatErrorResponse(response)}`);
       const payload = await response.json();
-      const result = {
-        continueUrl: normalizeAuthContinueUrl(payload.continue_url),
-        pageType: String(payload?.page?.type || ''),
-        payload,
-      };
+      const result = this.authResponseResult(payload);
+      if (this.isEmailCodeChallenge(result)) throw validationError('EMAIL_VERIFICATION_REQUIRED');
       this.assertSupportedAuthStep(result);
       // Some valid MFA responses carry the factor only in the JSON payload.
       const factorId = this.extractMfaFactorId(result);
@@ -229,7 +274,6 @@ export function createLoginChallengeMethods({
         }).catch(() => null);
       }
 
-      this.log(`提交 TOTP 2FA 验证码 (factor=${factorId.slice(0, 8)}…)`);
       const sentinelToken = await this.fetchSentinelToken('authorize_continue');
       const code = generateTotpCode(this.account.two_factor_secret);
       const headers = this.browserHeaders({
@@ -239,20 +283,25 @@ export function createLoginChallengeMethods({
         referer: continueUrl || `${AUTH_BASE_URL}/mfa-challenge/${factorId}`,
       });
       if (sentinelToken) headers['openai-sentinel-token'] = sentinelToken;
+      this.log('辅助验证完成，提交 TOTP 2FA 验证码');
+      this.totpSubmitted = true;
       const response = await this.fetch(AUTH_MFA_VERIFY_URL, {
         method: 'POST',
+        redirect: 'manual',
         headers,
         body: JSON.stringify({ type: 'totp', id: factorId, code }),
       });
+      const location = response.headers.get('location');
+      if ([301, 302, 303, 307, 308].includes(response.status) && location) {
+        return this.authResponseResult({}, new URL(location, AUTH_MFA_VERIFY_URL).toString());
+      }
       if (!response.ok) {
         throw new Error(`MFAVerify请求失败: ${await this.formatErrorResponse(response)}`);
       }
-      const payload = await response.json().catch(() => ({}));
-      return {
-        continueUrl: normalizeAuthContinueUrl(payload.continue_url || `${AUTH_BASE_URL}/sign-in-with-chatgpt/codex/consent`),
-        pageType: String(payload?.page?.type || ''),
-        payload,
-      };
+      const payload = await response.json().catch(() => { throw validationError('AUTH_CONTINUATION_FAILED'); });
+      const result = this.authResponseResult(payload);
+      if (this.isEmailCodeChallenge(result)) throw validationError('EMAIL_VERIFICATION_REQUIRED');
+      return result;
     },
   };
 }

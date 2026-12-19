@@ -15,7 +15,8 @@ function accountStateRecovered(account) {
 }
 
 function accountCredentialsMatch(expected, actual) {
-  return ['access_token', 'refresh_token', 'id_token'].every(field => !expected.credentials[field] || actual?.credentials?.[field] === expected.credentials[field]);
+  return ['access_token', 'refresh_token', 'id_token', 'client_id'].every(field =>
+    !expected.credentials[field] || actual?.credentials?.[field] === expected.credentials[field]);
 }
 
 export class Sub2ApiError extends Error {
@@ -190,8 +191,8 @@ export class Sub2ApiClient {
     if (matches.length === 1) {
       const row = matches[0];
       if (!Number.isSafeInteger(row.id) || row.id < 1) throw new Sub2ApiError('远端账号 ID 无效');
-      // Preserve operator settings; only successful monitor re-login opts into state recovery.
-      const fields = ['access_token', 'refresh_token', 'id_token', 'chatgpt_account_id', 'account_id', 'chatgpt_user_id', 'email', 'expires_at', 'expires_in', 'organization_id', 'plan_type'];
+      // Preserve routing, grouping, scheduling and operator settings on existing accounts.
+      const fields = ['access_token', 'refresh_token', 'id_token', 'client_id', 'chatgpt_account_id', 'account_id', 'chatgpt_user_id', 'email', 'expires_at', 'expires_in', 'organization_id', 'plan_type'];
       const refreshed = Object.fromEntries(fields.filter(key => Object.hasOwn(account.credentials, key)).map(key => [key, account.credentials[key]]));
       await this.request('PUT', `accounts/${row.id}`, { credentials: { ...row.credentials, ...refreshed },
         ...(Object.hasOwn(account, 'proxy_id') ? { proxy_id: account.proxy_id } : {}) });

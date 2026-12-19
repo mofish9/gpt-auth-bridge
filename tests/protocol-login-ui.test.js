@@ -5,6 +5,27 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import test from 'node:test';
 import { createAuthNetworkPolicy } from '../login-service/src/services/auth/network-policy.js';
+import { resolveSessionProxy } from '../login-service/lib/proxy-config.js';
+
+test('default browser egress follows the server proxy while explicit alternatives stay independent', () => {
+  const { protocolRequestNetwork: network } = createAuthNetworkPolicy();
+  const env = { OPENAI_PROXY_URL: 'http://fixture-user:fixture-secret@default.example:8080' };
+  const resolve = (body, settings = env) => {
+    const selected = network(body);
+    return resolveSessionProxy({ pool: selected.proxyPool, directWhenEmpty: selected.directWhenProxyPoolEmpty,
+      env: settings, refreshSession: false });
+  };
+  for (const body of [{ browserState: {} }, { proxyMode: 'direct', proxyPool: 'ignored.example:8080' }]) {
+    const route = resolve(body);
+    assert.equal(route.proxyUrl, env.OPENAI_PROXY_URL);
+    assert.equal(route.mode, 'local');
+    assert.doesNotMatch(route.label, /fixture-user|fixture-secret/);
+    assert.equal(resolve(body, {}).mode, 'direct');
+  }
+  assert.equal(resolve({ proxyMode: 'local', localProxyPort: 8899 }).proxyUrl, 'http://127.0.0.1:8899/');
+  assert.equal(resolve({ proxyMode: 'pool', proxyPool: 'custom.example:8080' }).proxyUrl, 'http://custom.example:8080/');
+  assert.equal(resolve({ proxyMode: 'pool', proxyPool: '' }).mode, 'direct');
+});
 
 test('protocol requests expose direct, local and custom pool modes', async () => {
   const { protocolRequestNetwork: network } = createAuthNetworkPolicy();
@@ -63,7 +84,7 @@ test('protocol login UI uses the shared account parser', async () => {
   assert.match(source, /const parts = splitLoginAccount\(line\)/);
 });
 
-test('protocol login UI exposes Session and all-workspace RT modes with Sub2 push', async () => {
+test('protocol login UI exposes Session, all-workspace and target-workspace modes with Sub2 push', async () => {
   const source = (await Promise.all(['index.html', 'app.js'].map(file => fs.readFile(path.join(__dirname, '..', 'docs', file), 'utf8')))).join('\n');
   const start = source.indexOf('async function startProtocolLogin');
   const pushStart = source.indexOf('async function exportLoginSub2api', start);
@@ -73,6 +94,8 @@ test('protocol login UI exposes Session and all-workspace RT modes with Sub2 pus
   assert.match(source, /<input type="radio" name="login-workspace-mode" value="session" \/>仅协议登录/);
   assert.doesNotMatch(source, /<option value="personal">/);
   assert.match(source, /<input type="radio" name="login-workspace-mode" value="all" checked \/>全部工作区 RT/);
+  assert.match(source, /<input type="radio" name="login-workspace-mode" value="workspace" \/>加入指定工作区/);
+  assert.match(source, /id="login-target-workspace-id"/);
   assert.match(source, /id="login-proxy-mode"/);
   assert.match(source, /name="login-proxy-mode" value="local"[^>]*\/>本地代理/);
   const proxyOptions = source.match(/<fieldset id="login-proxy-mode"[^>]*>[\s\S]*?<\/fieldset>/)?.[0];
@@ -86,10 +109,22 @@ test('protocol login UI exposes Session and all-workspace RT modes with Sub2 pus
   assert.match(source, /id="export-login-business"[^>]*>下载 Business sub2api<\/button>/);
   assert.doesNotMatch(workflow, /proxyPool:\s*""/);
   assert.match(workflow, /workspaceMode/);
+  assert.match(workflow, /\.\.\.\(workspaceMode === 'workspace' \? \{ workspaceId \} : \{\}\)/);
+  assert.match(workflow, /getTargetWorkspaceId\(\{ required: workspaceMode === 'workspace' \}\)/);
   assert.match(workflow, /workspaceMode !== "session"/);
   assert.match(workflow, /\/api\/v2\/accounts\/export-sessions/);
   assert.match(workflow, /chatgpt-sessions\.\$\{getTimestampToken\(\)\}\.txt/);
   assert.match(workflow, /全部流程完成：成功 \$\{pipeline\.success \|\| 0\}/);
+});
+
+test('direct Codex auth route normalizes request scope before selecting accounts', async () => {
+  const source = await fs.readFile(path.join(__dirname, '..', 'login-service', 'server.js'), 'utf8');
+  const start = source.indexOf("app.post('/api/v2/accounts/codex-auth'");
+  const end = source.indexOf("app.post('/api/v2/accounts/session-codex-rt'", start);
+  assert.ok(start >= 0 && end > start, 'Codex auth route must exist');
+  const route = source.slice(start, end);
+  assert.match(route, /const scope = String\(req\.body\?\.scope \|\| ''\)\.toLowerCase\(\) === 'all' \? 'all' : 'selected';/);
+  assert.match(route, /if \(scope === 'all'\)/);
 });
 
 test('protocol workflow applies one stable request proxy per account and explicit empty pool direct mode', async () => {
