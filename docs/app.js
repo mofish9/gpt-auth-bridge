@@ -2509,7 +2509,8 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
     if (/等待.*队列调度/.test(text)) return '已加入队列，等待执行';
     if (/代理连通性检测开始/.test(text)) return '正在检测代理连通性';
     if (/代理连通性检测通过/.test(text)) return text.replace(/，开始正式流程.*$/, '');
-    if (/密码后进入 2FA\/MFA|提交\s*TOTP\s*2FA/.test(text)) return '提交 2FA 验证码';
+    if (/准备.*辅助验证/.test(text)) return text;
+    if (/提交\s*TOTP\s*2FA/.test(text)) return '提交 2FA 验证码';
     if (/选择默认工作区/.test(text)) return '授权默认工作区';
     return text.replace(/\s*\(factor=[^)]+\)/gi, '');
   }
@@ -4246,7 +4247,9 @@ import { OPERATION_SCHEMA_VERSION, validatePushResults, validateOperationEvent }
             appendLoginProgress(record, doneText, { stage: workspaceMode === "session" ? 4 : 6, status: "success" });
           } else {
             const hint = validationFailureHint(data);
-            appendLoginProgress(record, hint ? `${hint} [${data.validationFailure.code}]` : (data.error || "账号处理失败"), { status: "error", level: "error" });
+            const code = record?.validationFailure?.code;
+            const message = hint && code ? `${hint} [${code}]` : hint || data.error || "账号处理失败";
+            appendLoginProgress(record, message, { status: "error", level: "error" });
           }
         }
       });

@@ -46,17 +46,31 @@ export function oauthStateMatches(expected, actual) {
     && timingSafeEqual(expectedBuffer, actualBuffer);
 }
 
+const KNOWN_OAUTH_ERROR_CODES = new Set([
+  'access_denied', 'account_selection_required', 'consent_required', 'interaction_required',
+  'invalid_client', 'invalid_grant', 'invalid_request', 'invalid_scope', 'invalid_token',
+  'login_required', 'server_error', 'temporarily_unavailable', 'unauthorized_client',
+  'unsupported_grant_type', 'unsupported_response_type',
+]);
+
 export function parseOpenAICallback(callbackUrl, expectedState) {
-  const url = new URL(callbackUrl);
+  let url;
+  try {
+    url = new URL(callbackUrl);
+  } catch {
+    // Node's URL error includes the original input, which can contain credentials.
+    throw new Error('OpenAI OAuth 回调地址无效');
+  }
   const error = url.searchParams.get('error') || '';
   if (error) {
-    const description = url.searchParams.get('error_description') || '';
-    throw new Error(`OpenAI OAuth 回调失败: ${error}${description ? ` (${description})` : ''}`);
+    const normalized = error.trim().toLowerCase();
+    const safeCode = KNOWN_OAUTH_ERROR_CODES.has(normalized) ? normalized : 'unknown_error';
+    throw new Error(`OpenAI OAuth 回调失败: ${safeCode}`);
   }
   const code = url.searchParams.get('code') || '';
   const state = url.searchParams.get('state') || '';
-  if (!code) throw new Error(`callback 中缺少 code: ${callbackUrl}`);
-  if (!state) throw new Error(`callback 中缺少 state: ${callbackUrl}`);
+  if (!code) throw new Error('OpenAI OAuth 回调缺少 code');
+  if (!state) throw new Error('OpenAI OAuth 回调缺少 state');
   if (!oauthStateMatches(expectedState, state)) throw new Error('callback state 不匹配');
   return { callbackURL: callbackUrl, code, state };
 }

@@ -229,6 +229,31 @@ test('queue cancellation never starts a second worker and execution receives rem
 });
 
 
+test('navigation diagnostics distinguish access limits, timeout and unknown failures without guessing', () => {
+  for (const [reason, httpStatus, label, hint] of [
+    ['HTTP_ERROR', 403, '上游访问受限', /HTTP 403/],
+    ['HTTP_ERROR', 429, '上游请求限流', /HTTP 429/],
+    ['EDGE_CHALLENGE', undefined, '上游访问受限', /官方页面/],
+    ['EDGE_CHALLENGE', 429, '上游请求限流', /HTTP 429/],
+    ['NAVIGATION_TIMEOUT', 403, '验证页面加载超时', /页面加载超时/],
+    ['HTTP_ERROR', 503, '辅助验证失败', /HTTP 503/],
+    ['HTTP_ERROR', '403', '辅助验证失败', /未提供具体原因/],
+    [undefined, undefined, '辅助验证失败', /未提供具体原因/],
+  ]) {
+    const result = validationFailureFields({ code: 'BROWSER_NAVIGATION_FAILED', reason, httpStatus,
+      message: 'private-data', url: 'private-url', causeCode: ['VALIDATION_TIMEOUT'] });
+    assert.equal(validationFailureLabel(result), label);
+    assert.match(validationFailureHint(result), hint);
+    assert.doesNotMatch(JSON.stringify(result), /private-|causeCode/);
+  }
+  const legacy = { error: 'OpenAI 登录触发 Turnstile，自动求解失败：验证页面加载失败，HTTP 403 | private-data' };
+  assert.match(validationFailureHint(legacy), /未提供具体原因/);
+  assert.equal(validationFailureLabel(legacy), '验证页面加载失败');
+  assert.doesNotMatch(validationFailureHint(legacy), /private-|403/);
+  assert.equal(validationFailureHint({ error: 'other failure' }), '');
+  assert.equal(validationFailureLabel({ error: 'other failure' }), '');
+});
+
 test('navigation diagnostics survive JSON and SSE with only allowlisted details', async () => {
   const failure = decodeBrowserFailure({ code: 'BROWSER_NAVIGATION_FAILED', stage: 'browser_navigation',
     attempt: 2, reason: 'HTTP_ERROR', httpStatus: 503, url: 'private-url', message: 'private-response' });
