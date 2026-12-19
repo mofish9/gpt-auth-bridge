@@ -13,6 +13,7 @@ export const VALIDATION_FAILURES = Object.freeze({
   VALIDATION_PROVIDER_FAILED: '备用验证通道失败，请检查配置或服务状态',
   VALIDATION_CHALLENGE_FAILED: '辅助验证未完成，请稍后重试或人工处理',
   VALIDATION_CONTEXT_MISMATCH: '验证结果与当前登录上下文不一致，已拒绝继续提交',
+  WORKSPACE_DISCOVERY_FAILED: '授权响应未提供可用的工作区列表',
 });
 const stages = new Set(['sentinel', 'requirements', 'provider', 'browser_queue', 'browser_start',
   'browser_context', 'browser_navigation', 'browser_verify', 'browser_cleanup']);
@@ -75,5 +76,6 @@ export function validationFailureLabel(input) {
   if (failure.code === 'BROWSER_NAVIGATION_FAILED' && failure.reason === 'NAVIGATION_TIMEOUT') return '验证页面加载超时';
   if (failure.code === 'VALIDATION_TIMEOUT') return '辅助验证超时';
   if (failure.code === 'VALIDATION_CANCELLED') return '辅助验证已取消';
+  if (failure.code === 'WORKSPACE_DISCOVERY_FAILED') return '工作区授权失败';
   return '辅助验证失败';
 }
