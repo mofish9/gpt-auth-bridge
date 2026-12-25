@@ -397,7 +397,7 @@ def _find_chrome(playwright=None) -> str | None:
         r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
         r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
         r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe",
-    )
+    ) if os.name == "nt" else ()
     for candidate in (*env_candidates, *windows_candidates):
         if not candidate:
             continue
